@@ -206,6 +206,8 @@ def test_accuracy_fails_when_matched_plays_have_no_zone():
     assert (rep["marks"], rep["matched"]) == (20, 20)
     assert all(r["play"]["action_zone_xy"] is None for r in rep["rows"])
     assert not rep["meets_target"]
+    assert (rep["matched_with_zone"], rep["matched_without_zone"], rep["zone_rate"]) == (0, 20, 0.0)
+    assert "zones unknown on 20 matched plays" in inf.format_accuracy(rep)
     frames, taps = recording(20)  # same recording with legal taps: every zone known, target met
     assert inf.accuracy_report(frames, taps, ARENA)["meets_target"]
 

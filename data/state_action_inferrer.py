@@ -234,6 +234,7 @@ def accuracy_report(frames: Sequence[StateFrame], taps: Iterable[Tap], arena: Se
     meets = (len(marks) >= ACCURACY_MARKS and rate >= ACCURACY_TARGET
              and zoned >= ACCURACY_MIN_MATCHED and zone_rate >= ACCURACY_TARGET)
     return {"rows": rows, "window_ms": window_ms, "marks": len(marks), "matched": len(match), "match_rate": rate,
+            "matched_with_zone": zoned, "matched_without_zone": len(match) - zoned, "zone_rate": zone_rate,
             "meets_target": meets, "unmatched_plays": unmatched}
 
 
@@ -250,6 +251,8 @@ def format_accuracy(report: dict) -> str:
                "too few marks for" if report["marks"] < ACCURACY_MARKS else "below")
     lines.append(f"match rate {report['matched']}/{report['marks']} = {report['match_rate']:.1%} "
                  f"({verdict} the {ACCURACY_TARGET:.0%} target on {ACCURACY_MARKS} marks); "
+                 f"zones known on {report['matched_with_zone']}/{report['marks']} marks "
+                 f"(zones unknown on {report['matched_without_zone']} matched plays); "
                  f"unmatched inferred plays: {len(report['unmatched_plays'])}")
     return "\n".join(lines)
 
