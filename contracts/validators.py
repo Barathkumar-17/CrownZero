@@ -39,6 +39,7 @@ DECK = SCHEMA["deck_config"]["cards"]
 NUM_CARDS = len(DECK)
 CARD_COSTS = {c["id"]: c["cost"] for c in DECK}
 CARD_NAMES = {c["name"] for c in DECK}
+SPELL_IDS = frozenset(c["id"] for c in DECK if c["is_spell"])
 VALID_SOURCES = frozenset({"usb_phone", "local_sim"})
 
 STATE_MESSAGE_KEYS = frozenset(SCHEMA["runtime_message_contract"]["vision_to_policy"])
@@ -52,6 +53,12 @@ G_NEXT_CARD = 12
 G_KING_HP = slice(13, 19)
 G_ELAPSED = 19
 VALID_PLACEMENT_CHANNEL = 13
+
+# Action zone is [row, col]; troops may only be placed in TROOP_ROWS, spells anywhere.
+ZONE_SPEC = SCHEMA["action_spec"]["action_zone"]
+TROOP_ROWS = range(ZONE_SPEC["troop_rows"][0], ZONE_SPEC["troop_rows"][1] + 1)  # tactical rows 4..7
+_GRID_ROWS_PER_ZONE = SPATIAL_SHAPE[1] // TILE_MASK_SHAPE[0]  # 2 spatial rows per tactical row
+FIRST_TROOP_GRID_ROW = TROOP_ROWS.start * _GRID_ROWS_PER_ZONE  # spatial row 8
 
 _ATOL = 1e-4
 
@@ -120,7 +127,13 @@ def validate_spatial_grid(x: Any) -> np.ndarray:
     _check_numeric(arr, "spatial_grid")
     _check_finite(arr, "spatial_grid")
     _check_range(arr, 0.0, 1.0, "spatial_grid")
-    _check_binary(arr[VALID_PLACEMENT_CHANNEL], "spatial_grid[valid_troop_placement_mask]")
+    placement = arr[VALID_PLACEMENT_CHANNEL]
+    _check_binary(placement, "spatial_grid[valid_troop_placement_mask]")
+    if placement[:FIRST_TROOP_GRID_ROW].any():
+        raise ContractError(
+            f"spatial_grid[valid_troop_placement_mask]: rows 0..{FIRST_TROOP_GRID_ROW - 1} must be 0 "
+            f"(troops only in tactical rows {TROOP_ROWS.start}..{TROOP_ROWS.stop - 1})"
+        )
     return arr.astype(np.float32, copy=False)
 
 
@@ -178,6 +191,8 @@ def validate_legal_tile_mask(x: Any) -> np.ndarray:
     _check_numeric(arr, "legal_tile_mask")
     _check_finite(arr, "legal_tile_mask")
     _check_binary(arr, "legal_tile_mask")
+    if arr[: TROOP_ROWS.start].any():
+        raise ContractError(f"legal_tile_mask: rows 0..{TROOP_ROWS.start - 1} must be 0 (troops only in rows {TROOP_ROWS.start}..{TROOP_ROWS.stop - 1})")
     return arr.astype(np.uint8)
 
 
@@ -313,8 +328,8 @@ def validate_action_message(msg: Any) -> dict:
     _check_numeric(zone, "action_zone_xy")
     _check_finite(zone, "action_zone_xy")
     _check_integral(zone, "action_zone_xy")
-    _check_range(zone[:1], 0, TILE_MASK_SHAPE[0] - 1, "action_zone_xy[x]")
-    _check_range(zone[1:], 0, TILE_MASK_SHAPE[1] - 1, "action_zone_xy[y]")
+    _check_range(zone[:1], 0, TILE_MASK_SHAPE[0] - 1, "action_zone_xy[row]")
+    _check_range(zone[1:], 0, TILE_MASK_SHAPE[1] - 1, "action_zone_xy[col]")
 
     heat = _as_array(msg["heatmap_8x12"], "heatmap_8x12")
     _check_shape(heat, TILE_MASK_SHAPE, "heatmap_8x12")
@@ -350,6 +365,35 @@ def _check_scalar(v: Any, lo: float, hi: float, name: str) -> float:
     if not lo - _ATOL <= v <= hi + _ATOL:
         raise ContractError(f"{name}: {v} outside [{lo}, {hi}]")
     return float(v)
+
+
+def validate_action_for_state(action_card_slot: int, action_zone: Any, frame: StateFrame) -> None:
+    """Check an action (head-1 index, [row, col]) is legal in the state it was taken from.
+
+    Slot 0 waits and needs no zone check. A troop must target a legal tile in rows 4..7;
+    a spell may target any of the 96 zones.
+    """
+    if isinstance(action_card_slot, bool) or not isinstance(action_card_slot, (int, np.integer))             or not 0 <= action_card_slot < CARD_MASK_SHAPE[0]:
+        raise ContractError(f"action_card_slot: expected int in [0, {CARD_MASK_SHAPE[0] - 1}], got {action_card_slot!r}")
+    if not frame.legal_card_mask[action_card_slot]:
+        raise ContractError(f"action_card_slot {action_card_slot} is masked illegal in this state")
+    if action_card_slot == 0:
+        return
+    zone = _as_array(action_zone, "action_zone")
+    _check_shape(zone, (2,), "action_zone")
+    _check_numeric(zone, "action_zone")
+    _check_finite(zone, "action_zone")
+    _check_integral(zone, "action_zone")
+    row, col = int(zone[0]), int(zone[1])
+    if not (0 <= row < TILE_MASK_SHAPE[0] and 0 <= col < TILE_MASK_SHAPE[1]):
+        raise ContractError(f"action_zone [{row}, {col}] outside the 8x12 grid")
+    card_id = int(frame.global_vector[G_HAND_IDS][action_card_slot - 1])
+    if card_id in SPELL_IDS:
+        return
+    if row not in TROOP_ROWS:
+        raise ContractError(f"action_zone row {row}: troops only in rows {TROOP_ROWS.start}..{TROOP_ROWS.stop - 1}")
+    if not frame.legal_tile_mask[row, col]:
+        raise ContractError(f"action_zone [{row}, {col}] is not a legal troop tile")
 
 
 # ---------------------------------------------------------------------------
@@ -391,7 +435,7 @@ def mock_state_frame(index: int, seed: int = 0) -> StateFrame:
     gvec[G_HAND_COSTS] = [CARD_COSTS[c] / 10.0 for c in hand]
     gvec[G_NEXT_CARD] = (start + 4) % NUM_CARDS
     gvec[G_KING_HP] = hp
-    gvec[G_ELAPSED] = float(rng.random())
+    gvec[G_ELAPSED] = min(1.0, (index % 4) * period_ms / 1000.0 / 10.0)  # hand rotates every 4 frames
 
     tile_mask = np.zeros(TILE_MASK_SHAPE, dtype=np.uint8)
     tile_mask[TILE_MASK_SHAPE[0] // 2 :, :] = 1

@@ -25,6 +25,12 @@ def valid_gvec():
     return v.mock_state_frame(0).global_vector.copy()
 
 
+def valid_tile_mask():
+    t = np.zeros((8, 12), dtype=np.uint8)
+    t[4:] = 1
+    return t
+
+
 @pytest.fixture
 def msg():
     return v.mock_state_message(3)
@@ -74,7 +80,7 @@ def test_valid_tensors_pass():
     assert v.validate_spatial_grid(valid_grid()).dtype == np.float32
     assert v.validate_global_vector(valid_gvec()).shape == (20,)
     assert v.validate_legal_card_mask([1, 0, 1, 0, 1]).tolist() == [1, 0, 1, 0, 1]
-    assert v.validate_legal_tile_mask(np.ones((8, 12))).dtype == np.uint8
+    assert v.validate_legal_tile_mask(valid_tile_mask().astype(float)).dtype == np.uint8
 
 
 def test_ragged_input_rejected():
@@ -105,7 +111,7 @@ def test_global_vector_rejects_non_finite(bad, idx):
 def test_masks_reject_non_finite(bad):
     with pytest.raises(ContractError, match="non-finite"):
         v.validate_legal_card_mask(np.array([1, bad, 0, 0, 0]))
-    t = np.ones((8, 12))
+    t = valid_tile_mask().astype(float)
     t[0, 0] = bad
     with pytest.raises(ContractError, match="non-finite"):
         v.validate_legal_tile_mask(t)
@@ -188,8 +194,8 @@ def test_card_mask_binary_and_wait_legal():
 
 
 def test_tile_mask_binary():
-    t = np.ones((8, 12))
-    t[3, 3] = 0.5
+    t = valid_tile_mask().astype(float)
+    t[5, 3] = 0.5
     with pytest.raises(ContractError, match="0 or 1"):
         v.validate_legal_tile_mask(t)
 
@@ -203,6 +209,104 @@ def test_card_mask_follows_elixir_rule():
     v.check_card_mask_consistency(np.array([1, 1, 0, 1, 1], dtype=np.uint8), g)
     with pytest.raises(ContractError, match="inconsistent"):
         v.check_card_mask_consistency(np.array([1, 1, 1, 1, 1], dtype=np.uint8), g)
+
+
+# --- schema 1.1.0 decisions --------------------------------------------------
+
+def test_schema_decisions_recorded():
+    assert v.SCHEMA_VERSION == "1.1.0"
+    assert "spell" in v.SCHEMA["deck_config"]["universal_archetypes"]
+    assert v.SPATIAL_SHAPE == (14, 16, 12)  # no spell channel: shape unchanged
+    z = v.SCHEMA["action_spec"]["action_zone"]
+    assert z["order"] == "[row, col]" and z["row_range"] == [0, 7] and z["col_range"] == [0, 11]
+    assert list(v.TROOP_ROWS) == [4, 5, 6, 7] and v.FIRST_TROOP_GRID_ROW == 8
+    assert v.SPELL_IDS == {6, 7}
+    fields = v.SCHEMA["observation_spec"]["global_vector"]["fields"]
+    assert [f for f in fields if "tower_hp" in f] == [
+        "13: ally_left_tower_hp_norm", "14: ally_right_tower_hp_norm", "15: ally_king_tower_hp_norm",
+        "16: enemy_left_tower_hp_norm", "17: enemy_right_tower_hp_norm", "18: enemy_king_tower_hp_norm",
+    ]
+    assert "/ 180" in fields[1] and "/ 10" in fields[0] and "/ 10" in fields[-1]
+
+
+@pytest.mark.parametrize("row", [0, 3])
+def test_tile_mask_rejects_troop_tiles_in_top_rows(row):
+    t = valid_tile_mask()
+    t[row, 6] = 1
+    with pytest.raises(ContractError, match="troops only in rows 4..7"):
+        v.validate_legal_tile_mask(t)
+
+
+def test_tile_mask_bottom_rows_may_be_partial():
+    t = valid_tile_mask()
+    t[7, 5:7] = 0  # e.g. king tower cells
+    v.validate_legal_tile_mask(t)
+
+
+@pytest.mark.parametrize("grid_row", [0, 7])
+def test_spatial_placement_channel_rejects_top_rows(grid_row):
+    g = valid_grid()
+    g[13, grid_row, 0] = 1.0
+    with pytest.raises(ContractError, match="must be 0"):
+        v.validate_spatial_grid(g)
+
+
+def _frame(hand, elixir=10):
+    g = valid_gvec()
+    g[0] = elixir / 10
+    g[4:8] = hand
+    g[8:12] = [0.0 if c < 0 else v.CARD_COSTS[c] / 10 for c in hand]
+    return v.StateFrame(0, "local_sim", valid_grid(), g, v.expected_card_mask(g), valid_tile_mask())
+
+
+def test_action_wait_always_ok():
+    v.validate_action_for_state(0, None, _frame([0, 1, 2, 3], elixir=0))
+
+
+def test_action_troop_rows_and_spell_anywhere():
+    f = _frame([0, 6, 1, 7])  # knight, fireball, archers, arrows
+    v.validate_action_for_state(1, [4, 0], f)
+    v.validate_action_for_state(3, (7, 11), f)
+    for row in (0, 3):
+        with pytest.raises(ContractError, match="troops only"):
+            v.validate_action_for_state(1, [row, 5], f)
+    for slot in (2, 4):  # spells: any of the 96 zones
+        for zone in ([0, 0], [3, 11], [7, 6]):
+            v.validate_action_for_state(slot, zone, f)
+
+
+def test_action_rejects_masked_slot_and_bad_zone():
+    f = _frame([2, -1, 0, 1], elixir=4)  # giant unaffordable, slot 1 empty
+    with pytest.raises(ContractError, match="masked illegal"):
+        v.validate_action_for_state(1, [5, 5], f)
+    with pytest.raises(ContractError, match="masked illegal"):
+        v.validate_action_for_state(2, [5, 5], f)
+    with pytest.raises(ContractError, match="outside"):
+        v.validate_action_for_state(3, [8, 0], f)
+    with pytest.raises(ContractError, match="outside"):
+        v.validate_action_for_state(3, [4, 12], f)
+    with pytest.raises(ContractError):
+        v.validate_action_for_state(5, [4, 0], f)
+    with pytest.raises(ContractError):
+        v.validate_action_for_state(True, [4, 0], f)
+    t = valid_tile_mask()
+    t[6, 2] = 0
+    blocked = v.StateFrame(0, "local_sim", f.spatial_grid, f.global_vector, f.legal_card_mask, t)
+    with pytest.raises(ContractError, match="not a legal troop tile"):
+        v.validate_action_for_state(3, [6, 2], blocked)
+
+
+def test_empty_slot_must_have_zero_cost_and_be_masked():
+    g = _frame([0, -1, 1, 2]).global_vector.copy()
+    assert v.expected_card_mask(g)[2] == 0
+    g[9] = 0.3
+    with pytest.raises(ContractError, match="cost_norm"):
+        v.validate_global_vector(g)
+
+
+def test_mock_elapsed_since_last_play_is_seconds_over_10():
+    vals = [v.mock_state_frame(i).global_vector[19] for i in range(8)]
+    assert np.allclose(vals, [0.0, 0.05, 0.1, 0.15] * 2)
 
 
 # --- message contract ---------------------------------------------------------
@@ -271,6 +375,7 @@ def test_action_message_valid_and_invalid():
     for key, val in [
         ("action_card_slot", 5),
         ("action_zone_xy", [8, 0]),
+        ("action_zone_xy", [0, 12]),
         ("heatmap_8x12", [[0.0]]),
         ("win_prob", float("nan")),
         ("est_enemy_elixir", 11.0),
