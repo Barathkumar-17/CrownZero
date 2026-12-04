@@ -164,6 +164,14 @@ def test_covered_tower_label_keeps_the_last_value(monkeypatch):
     assert seen == [(.7, False), (.7, True), (.7, True), (.7, True), (.65, False)]
 
 
+def test_king_is_never_read_as_destroyed(monkeypatch):
+    # a fallen king ends the match, so a king label missing for many frames is covered, not gone
+    for t in ("ally_king", "enemy_king"):
+        seen = tower_hp(monkeypatch, t, [("idle_crown", 0)] + [(None, 0)] * 5)
+        assert seen == [(1, False)] + [(1, True)] * 5, (t, seen)
+    assert tower_hp(monkeypatch, "ally_king", [("crown", .6)] + [(None, 0)] * 4)[-1] == (.6, True)
+
+
 def test_executor_taps():
     assert taps(0, 0, 0, 1080, 2408) == [] and taps(1, 0, 0, 1080, 2408)[0] != taps(4, 0, 0, 1080, 2408)[0]
     assert taps(1, 0, 0, 1080, 2408)[1][1] < taps(1, 7, 0, 1080, 2408)[1][1]  # first index is the row

@@ -127,9 +127,9 @@ class Extractor:
                 unc.append(field)
             else:
                 self.hp[t] = fill
-        else:  # label missing: destroyed, or briefly covered by an effect
+        else:  # label missing: destroyed, or briefly covered by an effect (a fallen king ends the match: always covered)
             self.gone[t] += 1
-            if c["bar"] and self.gone[t] >= 3:
+            if "king" not in t and self.gone[t] >= 3:
                 self.hp[t] = 0.0
             else:
                 unc.append(field)
