@@ -57,7 +57,7 @@ _TILE_MASK_KEYS = frozenset({"legal_tile_mask", "tile_mask", "heatmap_8x12"})
 _FLAT_ZONE_MASK_KEYS = frozenset({"zone_mask"})
 _ZONE_XY_KEYS = frozenset({"action_zone_xy", "zone_xy"})
 _ZONE_INDEX_OR_XY_KEYS = frozenset({"action_zone_idx", "action_zone", "zone_action", "zone_target", "zone_label"})
-_CARD_ACTION_KEYS = ("action_card_slot", "card_action", "card_target", "slot")
+_CARD_ACTION_KEYS = ("action_card_slot", "card_action", "card_target", "slot", "card_label")
 
 
 def mirror_spatial_grid_lr(grid: np.ndarray) -> np.ndarray:

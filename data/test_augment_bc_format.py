@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -80,3 +81,12 @@ def test_augment_npz_dataset_mirrors_bc_format(tmp_path: Path):
         assert np.array_equal(aug[key][n:], orig[key])
 
     validate_npz(out)  # mirrored labels stay legal under the mirrored masks
+
+
+def test_weights_out_reads_card_label(tmp_path: Path):
+    src = make_synthetic(1, 40, seed=4, out_dir=tmp_path / "in", wait_frac=0.5)[0]
+    weights = tmp_path / "weights.json"
+    augment_npz_dataset(src, tmp_path / "aug.npz", weights_out=weights)
+    info = json.loads(weights.read_text(encoding="utf-8"))
+    with np.load(src) as d:
+        assert info["wait_count"] == 2 * int((d["card_label"] == 0).sum())
