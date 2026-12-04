@@ -300,6 +300,41 @@ def test_capture_worker_survives_a_crash_and_get_fails_loudly_if_it_dies(monkeyp
         dead.get()
 
 
+def test_failed_ffmpeg_start_does_not_leak_the_adb_process(monkeypatch):
+    from vision import phone_capture as pc
+    monkeypatch.setattr(pc, "RESTART_S", .02, raising=False)
+    real, recs = pc.subprocess.Popen, []
+
+    def popen(cmd, **kw):
+        if cmd[0] == "adb":
+            recs.append(real([sys.executable, "-c", "import time; time.sleep(30)"], **kw))
+            return recs[-1]
+        raise FileNotFoundError("ffmpeg")  # ffmpeg missing
+    monkeypatch.setattr(pc.subprocess, "Popen", popen)
+    cap, end = pc.PhoneCapture(), time.time() + 10
+    while len(recs) < 3 and time.time() < end:
+        time.sleep(.02)
+    cap.close()
+    time.sleep(.1)
+    assert len(recs) >= 3
+    assert all(r.poll() is not None for r in recs[:-1])  # every earlier adb process was killed, none orphaned
+
+
+def test_get_raises_after_repeated_capture_errors(monkeypatch):
+    from vision import phone_capture as pc
+    monkeypatch.setattr(pc, "RESTART_S", .01, raising=False)
+
+    def popen(cmd, **kw):
+        raise FileNotFoundError(cmd[0])
+    monkeypatch.setattr(pc.subprocess, "Popen", popen)
+    cap, end = pc.PhoneCapture(), time.time() + 10
+    while cap.bad_streak < pc.MAX_ERRORS and time.time() < end:
+        time.sleep(.02)
+    with pytest.raises(RuntimeError, match="in a row"):
+        cap.get(.01)
+    cap.close()
+
+
 def test_timed_out_phone_read_is_never_overlapped_by_the_next_one():
     """A read FrameFallback gave up on is still running in its thread; the next tick must not start a second one."""
     import threading
