@@ -436,3 +436,18 @@ def test_league_checkpoint_loads_and_acts(tmp_path):
     action = p.act(frame())
     assert validate_action_message(action)["action_card_slot"] in range(5)
     assert len(action["heatmap_8x12"]) == 8 and len(action["heatmap_8x12"][0]) == 12
+
+
+def test_pickled_model_files_load_only_with_trust_pickle(tmp_path):
+    """A pickle runs code when loaded, so a whole pickled module needs --trust-pickle; plain weights still load."""
+    import torch
+    from ml.league_model import ClashRoyaleNet
+    from serve.policy_server import _load_model
+
+    net = ClashRoyaleNet(variant="final")
+    torch.save(net.state_dict(), tmp_path / "weights.pt")
+    torch.save(net, tmp_path / "pickled.pt")
+    _load_model(tmp_path / "weights.pt")
+    with pytest.raises(Exception, match="weights_only|Weights only"):
+        _load_model(tmp_path / "pickled.pt")
+    assert isinstance(_load_model(tmp_path / "pickled.pt", trust_pickle=True), ClashRoyaleNet)

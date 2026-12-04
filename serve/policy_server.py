@@ -7,6 +7,7 @@ card_logits [1,5], zone_logits [1,96] (or [1,5,96], one row per head-1 choice), 
 A tuple in the order (card_logits, zone_logits, win_logit, enemy_elixir) works too.
 spatial is 4 frames on the channel axis, oldest first; a new match starts with its first frame repeated 4 times.
 Load only model files from our own training: a TorchScript file is a program, and weights_only does not apply to it.
+Other checkpoints load as plain weights; a whole pickled module runs code when loaded and needs --trust-pickle.
 """
 
 from __future__ import annotations
@@ -81,14 +82,14 @@ class _LeagueCheckpointAdapter(torch.nn.Module):
         }
 
 
-def _load_model(path: Path | str) -> torch.nn.Module:
+def _load_model(path: Path | str, trust_pickle: bool = False) -> torch.nn.Module:
     """Load a TorchScript policy or a ClashRoyaleNet PyTorch checkpoint."""
     try:
         return torch.jit.load(str(path), map_location="cpu").eval()
     except RuntimeError:
         from ml.league_model import ClashRoyaleNet
 
-        blob = torch.load(str(path), map_location="cpu", weights_only=False)
+        blob = torch.load(str(path), map_location="cpu", weights_only=not trust_pickle)
         if isinstance(blob, torch.nn.Module):
             return blob.eval()
         if not isinstance(blob, dict):
@@ -116,8 +117,8 @@ def _load_model(path: Path | str) -> torch.nn.Module:
 
 
 class Policy:
-    def __init__(self, path: Path | str):
-        self.model = _load_model(path)
+    def __init__(self, path: Path | str, trust_pickle: bool = False):
+        self.model = _load_model(path, trust_pickle)
         n = sum(p.numel() for p in self.model.parameters())
         if n >= SCHEMA["model_constraints"]["max_parameters"]:
             raise ValueError(f"{path}: {n} parameters is over the contract's cap")
@@ -215,10 +216,11 @@ def main() -> None:
     p.add_argument("--model", type=Path, default=os.environ.get("POLICY_MODEL", REPO_ROOT / "stable_release/policy.pt"))
     p.add_argument("--state-url", default=STATE_URL)
     p.add_argument("--port", type=int, default=PORT)
+    p.add_argument("--trust-pickle", action="store_true", help="allow a pickled checkpoint: it runs code when loaded, so only files we trained")
     a = p.parse_args()
     torch.set_num_threads(min(4, os.cpu_count() or 1))  # one thread per core took 70 ms instead of 2 when the laptop was busy
     try:
-        asyncio.run(run(Policy(a.model), a.state_url, port=a.port))
+        asyncio.run(run(Policy(a.model, a.trust_pickle), a.state_url, port=a.port))
     except KeyboardInterrupt:
         pass
 
