@@ -94,7 +94,7 @@ export function App() {
   return (
     <div className="app">
       <header className="toolbar">
-        <div className="brand">Clash AI</div>
+        <div className="brand">CrownZero</div>
         <div className="seg" role="group" aria-label="Source">
           {Object.entries(SOURCE_NAMES).map(([name, label]) => (
             <button
