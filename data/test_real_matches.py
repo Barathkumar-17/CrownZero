@@ -343,3 +343,15 @@ def test_double_underscore_name_rejected(dirs):
     write_fake_human_match(human / "match__1", T=4)
     with pytest.raises(ValueError, match="__"):
         rm.build_processed(human, yt, out)
+
+
+def test_stale_outputs_removed_others_kept(dirs, capsys):
+    human, yt, out = dirs
+    write_fake_human_match(human / "match_0001", T=5)
+    rm.build_processed(human, yt, out)
+    (out / "synthetic_000_0000.npz").write_bytes(b"x")
+    (out / "notes.txt").write_text("keep")
+    (human / "match_0001").rename(human / "match_0002")
+    assert rm.build_processed(human, yt, out) == [out / "human_match_0002.npz"]
+    assert sorted(p.name for p in out.iterdir()) == ["human_match_0002.npz", "notes.txt", "synthetic_000_0000.npz"]
+    assert "removed stale" in capsys.readouterr().err

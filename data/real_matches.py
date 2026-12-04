@@ -27,6 +27,8 @@ Per match:
 - enemy_elixir: 0.5 on every frame. PLACEHOLDER: enemy elixir is not visible on the phone, so
   there is no label; the real-data trainer config must give this head weight 0.
 - match_id: 0-d string array "<source>_<match>", also the file name (<out>/<source>_<match>.npz).
+  After a build, every human_*.npz / yt_*.npz in out_dir that the build did not write is deleted
+  (one stderr line each), so a renamed or deleted recording leaves no stale copy behind.
 """
 from __future__ import annotations
 
@@ -237,6 +239,17 @@ def build_match(source: str, match: str, folder: Path, out_dir: Path, arena=None
     return out
 
 
+def remove_stale(out_dir: Path, written: Sequence[Path]) -> None:
+    """Delete human_*.npz / yt_*.npz in out_dir that this run did not write (renamed or deleted
+    recordings), so one match never sits under two match_ids. Other files (synthetic_*.npz) stay."""
+    keep = {Path(p).resolve() for p in written}
+    for pattern in ("human_*.npz", "yt_*.npz"):
+        for p in sorted(out_dir.glob(pattern)):
+            if p.resolve() not in keep:
+                p.unlink()
+                print(f"[real_matches] removed stale {p}", file=sys.stderr, flush=True)
+
+
 def build_processed(human_dir: str | Path, yt_dir: str | Path, out_dir: str | Path, arena=None) -> list[Path]:
     """Build one .npz per recorded match into out_dir; returns the written paths."""
     matches = find_matches(human_dir, yt_dir)
@@ -248,6 +261,7 @@ def build_processed(human_dir: str | Path, yt_dir: str | Path, out_dir: str | Pa
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     written = [p for src, name, d in matches if (p := build_match(src, name, d, out_dir, arena)) is not None]
+    remove_stale(out_dir, written)
     if not written:
         raise EmptyDataError(f"{len(matches)} recorded match(es) found but no frame was kept by the labeller; "
                              f"nothing written to {out_dir}")
