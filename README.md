@@ -65,7 +65,7 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 | USB cable pulled mid-match | Back 1.0 s after it is plugged in again |
 | Phone ↔ simulator switch | Median 1.43 s to the phone, 0.56 s to the simulator |
 | 10 back-to-back matches (stress test, recorded frames) | No crash; memory, open files and threads stayed flat |
-| Test suite | 278 passed |
+| Test suite | 276 passed; 3 more run only with our phone recordings |
 
 ### Status
 
