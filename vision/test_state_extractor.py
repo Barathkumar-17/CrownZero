@@ -60,6 +60,20 @@ def test_out_of_deck_cards_are_uncertain_and_unplayable():
     assert not {"global_5", "global_7"} & set(empty["uncertain"])
 
 
+def test_same_card_in_two_slots_is_unreadable():
+    im = load(HERE / "fixtures/locked_0020.png")  # knight, archers, musketeer, fireball at 10 elixir
+    H, W = im.shape[:2]
+    a, b = ([int(v * (H if i % 2 else W)) for i, v in enumerate(adb_executor.CAL["hand_slots"][j])] for j in (0, 2))
+    up = int(.02 * H)  # the reader also looks slightly above the slot
+    w, h = min(a[2] - a[0], b[2] - b[0]), min(a[3] - a[1], b[3] - b[1]) + up
+    im = im.copy()
+    im[b[1] - up:b[1] - up + h, b[0]:b[0] + w] = im[a[1] - up:a[1] - up + h, a[0]:a[0] + w]
+    s = Extractor()(im)
+    assert s["cards"][:4] == [None, "archers", None, "fireball"] and s["card_mask"].tolist() == [1, 0, 1, 0, 1]
+    assert {"global_4", "global_6", "global_8", "global_10"} <= set(s["uncertain"])
+    assert not contract_errors([message(s, 0)])
+
+
 def test_team_validator():
     S = states()
     ok = [i for i, s in S.items() if not contract_errors([message(s, 0)])]

@@ -151,6 +151,7 @@ class Extractor:
         unc.append("global_3")  # overtime screen never seen: 0 is a default, not a reading
 
         hand = [self.card(im, b) for b in CAL["hand_slots"]]
+        hand = [None if k not in (None, EMPTY) and hand.count(k) > 1 else k for k in hand]  # a hand has no duplicates: one is a misread
         nxt = self.card(im, CAL["next_card"], hand=False)
         mask = np.array([1, 0, 0, 0, 0], np.uint8)
         for i, k in enumerate(hand):
