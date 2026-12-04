@@ -2,7 +2,7 @@
 
 Enemy units carry a small red badge, with an HP bar to its right once damaged. Our units get a blue one only once
 damaged, so OUR UNDAMAGED UNITS ARE NOT FOUND. Badges hidden behind others are missed too.
-Not used by the state extractor yet: the archetype channels need the unit type, and a frame takes about 120 ms.
+Not used by the state extractor yet: the archetype channels need the unit type, and that needs labelled images.
   python3 vision/units.py IMAGE OUT.png     draw what is found
 """
 import json, sys
@@ -16,14 +16,24 @@ _z = np.load(HERE / "badges.npz")
 BADGE = {s: (_z[s + "_rgb"], np.repeat(_z[s + "_mask"][..., None], 3, 2)) for s in ("ally", "enemy")}
 H, W = _z["ally_mask"].shape
 TOP, BOTTOM = 190, 1210      # rows searched: the arena, above the hand
-MAX_ERR = {"enemy": 1500, "ally": 3900}  # mean squared colour error on the badge frame; _digits rejects the rest
+MAX_ERR = {"enemy": 1500, "ally": 3900}  # mean squared colour error on the badge frame
 FEET = 60                    # ponytail: badge-to-feet distance in px, one value for all; make it per type once types are read
 
 
-def _digits(c, side):
-    """Share of the badge centre with the digit colour: white on red, yellow on blue."""
-    r, g, b = (c[4:-5, 4:-4, i].astype(int) for i in range(3))
-    return ((r > 200) & (g > 180) & (b > 180)).mean() if side == "enemy" else ((r > 200) & (g > 170) & (b < 90)).mean()
+def _errors(area, side):
+    """Badge error at every top-left position in the arena; inf where the centre lacks the digit colour."""
+    # white / yellow, and the least share of it; real blue badges have .33 or more, our king's gold collar .12
+    lo, hi, least = ((201, 181, 181), (255, 255, 255), .12) if side == "enemy" else ((201, 171, 0), (255, 255, 89), .22)
+    h, w = H - 9, W - 8  # the badge without its frame
+    share = cv2.boxFilter(cv2.inRange(area, lo, hi), cv2.CV_32F, (w, h), anchor=(0, 0), borderType=cv2.BORDER_CONSTANT) / 255
+    ok = (share[4:4 + len(area) - H + 1, 4:4 + area.shape[1] - W + 1] >= least).astype(np.uint8)
+    rgb, mask = BADGE[side]
+    d = np.full(ok.shape, np.inf, np.float32)
+    for x, y, w, h, _ in cv2.connectedComponentsWithStats(ok)[2][1:]:
+        part = area[y:y + h + H - 1, x:x + w + W - 1].astype(np.float32)
+        d[y:y + h, x:x + w] = np.minimum(d[y:y + h, x:x + w], cv2.matchTemplate(part, rgb, cv2.TM_SQDIFF, mask=mask) / mask.sum())
+    d[ok == 0] = np.inf
+    return d
 
 
 def _bar(im, x, y, side):
@@ -44,17 +54,15 @@ def _bar(im, x, y, side):
 
 def find_units(im):
     """-> list of dict(side, hp 0-1, x, y in tiles seen from our side (y 0 = enemy end), badge = [left, top] px, err)."""
-    area, out = im[TOP:BOTTOM].astype(np.float32), []
-    for side, (rgb, mask) in BADGE.items():
-        d = cv2.matchTemplate(area, rgb, cv2.TM_SQDIFF, mask=mask) / mask.sum()
+    area, out = im[TOP:BOTTOM], []
+    for side in BADGE:
+        d = _errors(area, side)
         while True:
             err, _, (x, y), _ = cv2.minMaxLoc(d)
             if err > MAX_ERR[side]:
                 break
             d[max(0, y - 8):y + 9, max(0, x - 8):x + 9] = np.inf
             y += TOP
-            if _digits(im[y:y + H, x:x + W], side) < .12:
-                continue
             hp, w = _bar(im, x, y, side)
             cx, fy = x + (W + w) / 2, y + FEET
             tx = (cx / im.shape[1] - ARENA[0]) / (ARENA[2] - ARENA[0]) * 18
