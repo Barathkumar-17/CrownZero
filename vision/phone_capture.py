@@ -3,6 +3,10 @@ Decisions at 2 Hz; get() waits at most 150 ms for a new frame, then reuses the l
 import subprocess, threading, time
 
 W, H = 720, 1600  # decode size; all calibration is in screen fractions, so resolution is free
+# No picture for this long: restart the stream, the link may be dead without having closed. A still screen
+# (menus) also sends nothing, so this must be far longer than any normal pause; an exited process restarts at once.
+SILENT_S = 30
+RESTART_S = 1.0  # pause before restarting a crashed capture worker
 
 
 class PhoneCapture:
@@ -10,11 +14,26 @@ class PhoneCapture:
         self.adb = ["adb"] + (["-s", serial] if serial else [])
         self._cond = threading.Condition()
         self._frame, self._ts, self._given = None, 0, 0
-        self._stop, self._procs = False, []
+        self._stop, self._procs, self._heard = False, [], time.monotonic()
         self.stale_reuses = 0
-        threading.Thread(target=self._loop, daemon=True).start()
+        self.errors, self.last_error = 0, None
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
 
     def _loop(self):
+        # The worker must never die quietly: a crash here (ffmpeg or adb missing, bad frame, ...) used to end the
+        # thread, and get() then served the last frame as "stale" forever. Log, tear down, retry.
+        while not self._stop:
+            try:
+                self._run()
+            except Exception as e:
+                self.errors += 1
+                self.last_error = repr(e)
+                print(f"[phone_capture] capture worker crashed, restarting in {RESTART_S:g} s: {e!r}", flush=True)
+                self._kill()
+                time.sleep(RESTART_S)
+
+    def _run(self):
         import numpy as np
         n = W * H * 3
         while not self._stop:  # screenrecord caps at 180 s per run -> restart
@@ -27,11 +46,12 @@ class PhoneCapture:
                                     "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
                                    stdin=rec.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             rec.stdout.close()
-            self._procs = [rec, dec]
+            self._procs, self._heard = [rec, dec], time.monotonic()
             while not self._stop:
                 buf = dec.stdout.read(n)
                 if len(buf) < n:
                     break
+                self._heard = time.monotonic()
                 im = np.frombuffer(buf, np.uint8).reshape(H, W, 3)
                 if im[::16, ::16].std() < 5:  # black / blank frame
                     continue
@@ -48,11 +68,19 @@ class PhoneCapture:
 
     def get(self, timeout=0.15):
         """-> (frame RGB uint8 [H,W,3] or None, host receive time ms, is_stale)"""
+        if not self._thread.is_alive() and not self._stop:
+            raise RuntimeError(f"phone capture worker is not running (last error: {self.last_error})")
         with self._cond:
             fresh = self._cond.wait_for(lambda: self._ts > self._given, timeout)
+            silent = time.monotonic() - self._heard > SILENT_S
+            if silent:
+                self._heard = time.monotonic()
             self.stale_reuses += not fresh
             self._given = self._ts
-            return self._frame, self._ts, not fresh
+            got = self._frame, self._ts, not fresh
+        if silent:  # outside the lock: _kill waits for the processes to exit
+            self._kill()  # ends the blocked read in _loop, which starts a new stream
+        return got
 
     def close(self):
         self._stop = True

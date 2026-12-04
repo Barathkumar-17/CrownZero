@@ -5,7 +5,7 @@
   python vision/state_extractor.py overlay IMAGE OUT_PNG        draw calibration boxes
 Unreadable values are listed in `uncertain`, never silently trusted.
 """
-import base64, json, sys, time
+import base64, json, subprocess, sys, time
 from collections import Counter
 from pathlib import Path
 import cv2
@@ -17,8 +17,9 @@ from contracts.validators import SCHEMA, ContractError, validate_state_message
 
 CAL = json.loads((HERE / "calibration.json").read_text())
 LOCKED = {c["name"]: c["id"] for c in SCHEMA["deck_config"]["cards"]}
+COST = {c["name"]: c["cost"] for c in SCHEMA["deck_config"]["cards"]}
 TOWERS = ["ally_left", "ally_right", "ally_king", "enemy_left", "enemy_right", "enemy_king"]  # global_vector 13..18
-MATCH_S, PLAY_NORM_S = 180.0, 10.0  # Barath's values, not written into state_schema.json yet; time = seconds elapsed
+MATCH_S, PLAY_NORM_S = 180.0, 10.0  # seconds; the normalisations in state_schema.json (global_vector 1 and 19)
 TROOP_FIELDS = [f"spatial_{i}" for i in range(12)]
 
 
@@ -54,13 +55,18 @@ def gold(im, box):
 
 
 def bar_fill(im, box, ally):
-    """Filled fraction of an HP bar (white = hit flash)."""
+    """Filled fraction of an HP bar (white = hit flash). A real fill is one unbroken run, so colour or white after a
+    gap is a spell flash over the empty track -> None (unreadable). White touching the end of the fill is kept: it
+    looks the same as a real hit flash on part of the fill (cards recording, frame 82)."""
     c = crop(im, box).astype(int).mean(0)
     r, g, b = c.T
-    on = (b > r + 60) & (b > 170) if ally else (r > g + 90) & (r > 170)
-    on |= c.min(1) > 215
+    col = (b > r + 60) & (b > 170) if ally else (r > g + 90) & (r > 170)
+    on = col | (c.min(1) > 215)
     if on.any():
-        return (np.flatnonzero(on).max() + 1) / len(on)
+        i = np.flatnonzero(on)
+        if np.diff(i).max(initial=1) > 2:
+            return None
+        return (i[-1] + 1) / len(on)
     empty = np.abs(c - (65, 80, 113)).max(1) < 30  # bare ally track; enemy/king tracks fall through to None
     return 0.01 if empty.mean() > 0.8 else None    # alive, but the sliver is under one pixel
 
@@ -72,7 +78,7 @@ class Extractor:
     def __init__(self):
         z = np.load(HERE / "templates.npz")
         self.digits, self.digit_labels = z["digits"], z["digit_labels"]
-        self.cards, self.names, self.costs = z["cards"], [str(n) for n in z["card_names"]], z["card_costs"]
+        self.cards, self.names = z["cards"], [str(n) for n in z["card_names"]]
         self.hp = dict.fromkeys(TOWERS, 1.0)
         self.gone = dict.fromkeys(TOWERS, 0)
         self.slots, self.last_play, self.ref = [None] * 4, 0, None  # last_play in seconds since the match began
@@ -120,15 +126,15 @@ class Extractor:
         c = {k: [v[0] + dx, v[1] + dy, v[2] + dx, v[3] + dy] if v and k != "tiles" else v for k, v in CAL["towers"][t].items()}
         if "idle_crown" in c and gold(im, c["idle_crown"]):
             self.hp[t], self.gone[t] = 1.0, 0  # king HP bar is hidden until the king is activated
-        elif c["bar"] and gold(im, c["crown"]):
+        elif self.hp[t] and c["bar"] and gold(im, c["crown"]):  # a destroyed tower never comes back: its label is a misread
             fill, self.gone[t] = bar_fill(im, c["bar"], t.startswith("ally")), 0
             if fill is None:  # label visible but bar unreadable (effect over it) -> keep last value
                 unc.append(field)
             else:
                 self.hp[t] = fill
-        else:  # label missing: destroyed, or briefly covered by an effect
+        else:  # label missing: destroyed, or briefly covered by an effect (a fallen king ends the match: always covered)
             self.gone[t] += 1
-            if c["bar"] and self.gone[t] >= 3:
+            if "king" not in t and self.gone[t] >= 3:
                 self.hp[t] = 0.0
             else:
                 unc.append(field)
@@ -172,8 +178,8 @@ class Extractor:
                 g[4 + i] = -1
                 unc += [f"global_{4 + i}", f"global_{8 + i}"]
             else:
-                g[4 + i], g[8 + i] = LOCKED[self.names[k]], self.costs[k] / 10
-                mask[1 + i] = self.costs[k] <= elixir
+                g[4 + i], g[8 + i] = LOCKED[self.names[k]], COST[self.names[k]] / 10
+                mask[1 + i] = COST[self.names[k]] <= elixir
         g[12] = LOCKED.get(self.names[nxt], -1) if nxt is not None else -1
         if g[12] < 0:
             unc.append("global_12")
@@ -262,8 +268,14 @@ def overlay(im):
 
 def live(out, max_s=170.0):
     from vision.phone_capture import PhoneCapture
+    from vision.tap_logger import TapLogger
     out = Path(out)
     (out / "frames").mkdir(parents=True, exist_ok=False)
+    try:
+        taps = TapLogger(out / "taps.jsonl")
+    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+        taps = None
+        print(f"WARNING recording without finger taps: {e}", flush=True)
     cap, ex, rows, ms = PhoneCapture(), Extractor(), [], []
     t0, tick, miss = time.time(), 0, 0
     try:
@@ -278,17 +290,24 @@ def live(out, max_s=170.0):
                     miss += 1
                     continue
                 miss = 0
+                msg = message(s, ts)
+                if bad := contract_errors([msg]):  # a bad state never reaches the files
+                    print(f"skipped a state: {list(bad)}", flush=True)
+                    continue
                 ms.append((time.time() - a) * 1000)
                 now = int(time.time() * 1000)
                 cv2.imwrite(str(out / f"frames/{len(rows):04d}.png"), cv2.cvtColor(im, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_PNG_COMPRESSION, 1])
-                fj.write(json.dumps(message(s, ts)) + "\n")
+                fj.write(json.dumps(msg) + "\n")
                 fr.write(json.dumps({"i": len(rows), "decision_ms": now, "frame_ms": ts, "stale": bool(stale), "time_left_s": s["time_left"],
                                      "cards": s["cards"], "uncertain_fields": s["uncertain"]}) + "\n")
                 rows.append((s["spatial"], s["glob"], s["card_mask"], s["tile_mask"], ts, stale))
     finally:
         cap.close()
+        if taps:
+            taps.close()
     if not rows:
         sys.exit("no match frames seen")
+    print(f"finger lifts logged: {taps.count if taps else 'none, see the warning above'}")
     print(f"extract_p95={np.percentile(ms, 95):.1f}ms")
     return save(out, rows)
 
