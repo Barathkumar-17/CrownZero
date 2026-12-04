@@ -6,16 +6,19 @@
 Unreadable values are listed in `uncertain`, never silently trusted.
 """
 import base64, json, sys, time
+from collections import Counter
 from pathlib import Path
 import cv2
 import numpy as np
 
-HERE = Path(__file__).parent
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from contracts.validators import SCHEMA, ContractError, validate_state_message
+
 CAL = json.loads((HERE / "calibration.json").read_text())
-SCHEMA = json.loads((HERE.parent / "contracts/state_schema.json").read_text())
 LOCKED = {c["name"]: c["id"] for c in SCHEMA["deck_config"]["cards"]}
 TOWERS = ["ally_left", "ally_right", "ally_king", "enemy_left", "enemy_right", "enemy_king"]  # global_vector 13..18
-MATCH_S, PLAY_NORM_S = 180.0, 30.0  # ASSUMPTION: schema names the *_norm fields but not their denominators
+MATCH_S, PLAY_NORM_S = 180.0, 10.0  # Barath's values, not written into state_schema.json yet; time = seconds elapsed
 TROOP_FIELDS = [f"spatial_{i}" for i in range(12)]
 
 
@@ -72,7 +75,8 @@ class Extractor:
         self.cards, self.names, self.costs = z["cards"], [str(n) for n in z["card_names"]], z["card_costs"]
         self.hp = dict.fromkeys(TOWERS, 1.0)
         self.gone = dict.fromkeys(TOWERS, 0)
-        self.slots, self.last_play, self.ref = [None] * 4, MATCH_S, None
+        self.slots, self.last_play, self.ref = [None] * 4, 0, None  # last_play in seconds since the match began
+        self.left, self.overtime = None, None  # last timer reading; timer value overtime started from
 
     def timer(self, im):
         gs = glyphs(im)
@@ -141,35 +145,46 @@ class Extractor:
         on = np.flatnonzero((bar[:, 0] > bar[:, 1] + 50) & (bar[:, 2] > bar[:, 1] + 50))
         elixir = round((on.max() + 1) / len(bar) * 10) if len(on) else 0
         g[0] = elixir / 10
-        g[1] = np.clip((MATCH_S - left) / MATCH_S, 0, 1)
-        if left <= 60:  # rule-derived, on-screen indicator never calibrated
+        # The timer runs down, then starts again for overtime (2:00 or less; a new match starts near 3:00).
+        if self.overtime is None and self.left is not None and self.left <= 15 and self.left + 30 <= left <= 120:
+            self.overtime = left
+        self.left = left
+        now = MATCH_S - left if self.overtime is None else MATCH_S + self.overtime - left  # seconds since the match began
+        g[1] = np.clip(now / MATCH_S, 0, 1)
+        g[3] = self.overtime is not None
+        if left <= 60 or g[3]:  # rule-derived, on-screen indicator never calibrated
             g[2] = 1
             unc.append("global_2")
-        unc.append("global_3")  # overtime screen never seen: 0 is a default, not a reading
+        unc.append("global_3")  # inferred from the timer restarting; the overtime screen itself was never recorded
 
         hand = [self.card(im, b) for b in CAL["hand_slots"]]
+        names = [self.names[k] if k not in (None, EMPTY) else None for k in hand]  # a card can have several templates
+        hand = [None if n and names.count(n) > 1 else k for k, n in zip(hand, names, strict=True)]  # no duplicates in a hand: one is a misread
         nxt = self.card(im, CAL["next_card"], hand=False)
         mask = np.array([1, 0, 0, 0, 0], np.uint8)
         for i, k in enumerate(hand):
             if k is None:
                 g[4 + i] = -1
                 unc += [f"global_{4 + i}", f"global_{8 + i}"]
-            elif k == EMPTY:
+            elif k == EMPTY:  # contract: id -1 -> cost 0, not playable
                 g[4 + i] = -1
+            elif self.names[k] not in LOCKED:  # a card is there but has no id: -1 is not the truth, so flag it
+                g[4 + i] = -1
+                unc += [f"global_{4 + i}", f"global_{8 + i}"]
             else:
-                g[4 + i], g[8 + i] = LOCKED.get(self.names[k], -1), self.costs[k] / 10
+                g[4 + i], g[8 + i] = LOCKED[self.names[k]], self.costs[k] / 10
                 mask[1 + i] = self.costs[k] <= elixir
         g[12] = LOCKED.get(self.names[nxt], -1) if nxt is not None else -1
-        if nxt is None:
+        if g[12] < 0:
             unc.append("global_12")
         for i, k in enumerate(hand):  # a known card leaving its slot = a play
             if k is None:
                 continue
             name = "empty" if k == EMPTY else self.names[k]
             if self.slots[i] not in (None, "empty", name):
-                self.last_play = left
+                self.last_play = now
             self.slots[i] = name
-        g[19] = np.clip((self.last_play - left) / PLAY_NORM_S, 0, 1)
+        g[19] = np.clip((now - self.last_play) / PLAY_NORM_S, 0, 1)
 
         self.off = self.shake(im)
         for i, t in enumerate(TOWERS):
@@ -177,7 +192,9 @@ class Extractor:
 
         sp = np.zeros((14, 16, 12), np.float32)
         ty, tx = np.arange(16) * 2 + 1.0, np.arange(12) * 1.5 + 0.75  # cell centres in tiles
-        sp[13] = (ty >= 17)[:, None]  # own side; river is tiles 15-17
+        # Own side. The river is tiles 15-17 of 32, so row 8 (tiles 16-18) is half river, half land. It stays legal because
+        # a tactical row needs both spatial rows: >= 18 would also ban row 9 and the bridge-front zone (tap centre = tile 18, land).
+        sp[13] = (ty >= 17)[:, None]
         for i, t in enumerate(TOWERS):
             x0, y0, x1, y1 = CAL["towers"][t]["tiles"]
             cells = np.ix_((ty >= y0) & (ty <= y1), (tx >= x0) & (tx <= x1))
@@ -196,21 +213,26 @@ class Extractor:
 
 def message(s, ts):
     b64 = lambda a: base64.b64encode(a.tobytes()).decode()
-    return {"schema_version": "1.0.0", "timestamp_ms": int(ts), "source": "usb_phone",
+    return {"schema_version": SCHEMA["version"], "timestamp_ms": int(ts), "source": "usb_phone",
             "spatial_grid_b64": b64(s["spatial"]), "global_vector": [float(v) for v in s["glob"]],
             "legal_card_mask": s["card_mask"].tolist(), "legal_tile_mask_b64": b64(s["tile_mask"])}
 
 
-def validate(sp, g, cm, tm):
-    assert sp.shape[1:] == (14, 16, 12) and g.shape[1:] == (20,) and cm.shape[1:] == (5,) and tm.shape[1:] == (8, 12)
-    assert sp.dtype == g.dtype == np.float32 and tm.dtype == np.uint8
-    assert np.isfinite(sp).all() and np.isfinite(g).all()
-    assert (sp >= 0).all() and (sp <= 1).all()
-    unit = g[:, [0, 1, 2, 3, 8, 9, 10, 11, *range(13, 20)]]
-    assert (unit >= 0).all() and (unit <= 1).all()
-    ids = g[:, [4, 5, 6, 7, 12]]
-    assert np.isin(ids, np.arange(-1, 8)).all()
-    assert not (cm[:, 1:].astype(bool) & (g[:, 8:12] > g[:, :1] + 1e-6)).any(), "unaffordable card marked legal"
+def contract_errors(msgs):
+    """Team validator over vision_to_policy messages -> Counter of error texts (empty = all pass)."""
+    bad = Counter()
+    for m in msgs:
+        try:
+            validate_state_message(m)
+        except ContractError as e:
+            bad[str(e)] += 1
+    return bad
+
+
+def load(path):
+    """Image file -> RGB, or None if it is missing or damaged."""
+    im = cv2.imread(str(path))
+    return None if im is None else cv2.cvtColor(im, cv2.COLOR_BGR2RGB)
 
 
 def overlay(im):
@@ -239,7 +261,7 @@ def overlay(im):
 
 
 def live(out, max_s=170.0):
-    from phone_capture import PhoneCapture
+    from vision.phone_capture import PhoneCapture
     out = Path(out)
     (out / "frames").mkdir(parents=True, exist_ok=False)
     cap, ex, rows, ms = PhoneCapture(), Extractor(), [], []
@@ -267,34 +289,55 @@ def live(out, max_s=170.0):
         cap.close()
     if not rows:
         sys.exit("no match frames seen")
-    save(out, rows)
     print(f"extract_p95={np.percentile(ms, 95):.1f}ms")
+    return save(out, rows)
 
 
 def save(out, rows):
-    sp, g, cm, tm, ts, stale = map(np.stack, zip(*rows))
+    """Write states.npz and check every row against the contract -> number of failing rows."""
+    sp, g, cm, tm, ts, stale = map(np.stack, zip(*rows, strict=True))
     np.savez_compressed(out / "states.npz", spatial_grid=sp, global_vector=g, legal_card_mask=cm, legal_tile_mask=tm, timestamps=ts)
-    validate(sp, g, cm, tm)
-    print(f"VALID rows={len(rows)} span={(ts[-1] - ts[0]) / 1000:.1f}s unique_frames={len(set(ts))} stale={stale.sum()}")
+    keys = ("spatial", "glob", "card_mask", "tile_mask")
+    bad = contract_errors(message(dict(zip(keys, r[:4], strict=True)), r[4]) for r in rows)
+    n = sum(bad.values())
+    print(f"rows={len(rows)} contract_pass={len(rows) - n}/{len(rows)} span={(ts[-1] - ts[0]) / 1000:.1f}s "
+          f"unique_frames={len(set(ts))} stale={stale.sum()}")
+    for e, c in bad.most_common():
+        print(f"  CONTRACT FAIL x{c}: {e}")
+    return n
 
 
 def replay(out):
-    """Re-extract a finished recording from its saved frames, keeping the original timestamps."""
-    out, ex, rows = Path(out), Extractor(), []
-    rep = [json.loads(l) for l in open(out / "extraction_report.jsonl")]
-    for r in rep:
-        s = ex(cv2.cvtColor(cv2.imread(str(out / f"frames/{r['i']:04d}.png")), cv2.COLOR_BGR2RGB))
-        r.update(time_left_s=s["time_left"], cards=s["cards"], uncertain_fields=s["uncertain"], re_extracted=True)
+    """Re-extract a finished recording from its saved frames, keeping the original timestamps.
+    Unreadable frames leave all three per-row files; their report lines wait in dropped.jsonl and are retried next time."""
+    out, ex, rows, rep, dropped = Path(out), Extractor(), [], [], []
+    old = [json.loads(l) for f in ("extraction_report.jsonl", "dropped.jsonl") if (out / f).exists() for l in open(out / f)]
+    for r in sorted(old, key=lambda r: r["i"]):
+        im = load(out / f"frames/{r['i']:04d}.png")
+        s = ex(im) if im is not None else None
+        if s is None:
+            dropped.append(r)
+            continue
+        rep.append(r | dict(time_left_s=s["time_left"], cards=s["cards"], uncertain_fields=s["uncertain"], re_extracted=True))
         rows.append((s, r["frame_ms"], r["stale"]))
-    (out / "extraction_report.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rep))
-    (out / "states.jsonl").write_text("".join(json.dumps(message(s, t)) + "\n" for s, t, _ in rows))
-    save(out, [(s["spatial"], s["glob"], s["card_mask"], s["tile_mask"], t, st) for s, t, st in rows])
+    if not rows:
+        sys.exit("no readable match frames; files left as they were")
+    if dropped:
+        print(f"dropped {len(dropped)} unreadable frames: {[r['i'] for r in dropped]}")
+    lines = lambda rs: "".join(json.dumps(r) + "\n" for r in rs)
+    (out / "dropped.jsonl").write_text(lines(dropped))
+    (out / "extraction_report.jsonl").write_text(lines(rep))
+    (out / "states.jsonl").write_text(lines(message(s, t) for s, t, _ in rows))
+    return save(out, [(s["spatial"], s["glob"], s["card_mask"], s["tile_mask"], t, st) for s, t, st in rows])
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "live":
-        live(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 170.0)
+        sys.exit(live(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 170.0) > 0)
     elif sys.argv[1] == "replay":
-        replay(sys.argv[2])
+        sys.exit(replay(sys.argv[2]) > 0)
     else:
-        cv2.imwrite(sys.argv[3], overlay(cv2.cvtColor(cv2.imread(sys.argv[2]), cv2.COLOR_BGR2RGB)))
+        im = load(sys.argv[2])
+        if im is None:
+            sys.exit(f"cannot read {sys.argv[2]}")
+        cv2.imwrite(sys.argv[3], overlay(im))
