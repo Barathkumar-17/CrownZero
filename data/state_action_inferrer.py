@@ -229,8 +229,8 @@ def accuracy_report(frames: Sequence[StateFrame], taps: Iterable[Tap], arena: Se
     unmatched = [label_record(l) for p, l in enumerate(plays)
                  if p not in match.values() and horizon is not None and l.timestamp_ms <= horizon]
     rate = len(match) / len(marks) if marks else 0.0
-    # A known zone is enough: infer() only takes a zone from an arena tap in the same log, so it adds
-    # nothing to also compare it with the mark's own tap zone.
+    # Counts matched plays with any known zone. It is not compared with the mark's own tap zone: infer()
+    # may take a play's zone from a different arena tap in its window, so this checks presence, not equality.
     zoned = sum(plays[p].action_zone_xy is not None for p in match.values())
     zone_rate = zoned / len(marks) if marks else 0.0
     meets = (len(marks) >= ACCURACY_MARKS and rate >= ACCURACY_TARGET
