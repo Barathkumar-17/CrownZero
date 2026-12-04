@@ -31,7 +31,7 @@ This document tracks engineering completion across Slices 0 through 6 of `AGENT_
 - `sim/league_opponents.py` provides `RandomBot`, `PassiveBot`, `BridgeSpamBot`, and `HeavyBeatdownBot` for curriculum staging and reproducible benchmarks.
 - `data/action_inferrer.py` extracts `(state, action)` pairs from 2 FPS match frames using elixir drop, hand swap, and deploy marker signals.
 - `data/augment.py` applies exact 2x left-right arena mirror augmentation (memmap-safe for 8 GB RAM hosts) and emits `class_weights.json`.
-- `ml/train_bc.py` runs Stage 0 behavioral cloning from blank random weights using `class_weights.json` and atomic `.pt` checkpoint writes.
+- `ml/train_bc_league.py` runs Stage 0 behavioral cloning from blank random weights using `class_weights.json` and atomic `.pt` checkpoint writes.
 
 ### Slice 3: Full model, domain randomization, and league self-play (Hours 11 to 16)
 - `ml/league_model.py` implements `ClashRoyaleNet` across three ablation variants (`sparse_mlp`, `spatial_cnn`, and `final` ResNet CNN + residual GRU + FiLM card-conditioned spatial head + auxiliary win probability and enemy elixir heads).
