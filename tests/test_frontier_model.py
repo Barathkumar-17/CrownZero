@@ -108,7 +108,7 @@ def _p95_latency_ms(model: ClashRoyaleNet, passes: int = 100) -> float:
     import os
 
     prev_threads = torch.get_num_threads()
-    torch.set_num_threads(min(4, os.cpu_count() or 1))
+    torch.set_num_threads(1)
     spatial = torch.zeros((1, 56, 16, 12), dtype=torch.float32)
     gvec = torch.zeros((1, 20), dtype=torch.float32)
     samples: list[float] = []
@@ -310,3 +310,45 @@ def test_legacy_variants_backward_compatible(variant: str) -> None:
 
     action = select_action(model, _make_obs(elixir_norm=0.6), deterministic=True)
     assert action["action_card_slot"] in range(5)
+
+
+def test_opp_hand_logits_shape_and_finite(final_model: ClashRoyaleNet) -> None:
+    spatial, gvec = _batch(bsz=3)
+    with torch.inference_mode():
+        out = final_model(spatial, gvec)
+    assert "opp_hand_logits" in out
+    assert tuple(out["opp_hand_logits"].shape) == (3, 8)
+    assert torch.isfinite(out["opp_hand_logits"]).all()
+
+
+def test_early_exit_kl_halts_looped_core(final_model: ClashRoyaleNet) -> None:
+    spatial, gvec = _batch(bsz=2)
+    assert final_model.core_loops == 3 and not final_model.training
+    with torch.inference_mode():
+        full = final_model.encode(spatial, gvec, early_exit_kl=None)
+        early = final_model.encode(spatial, gvec, early_exit_kl=1e3)
+    assert full["loops_executed"] == final_model.core_loops
+    assert early["loops_executed"] < final_model.core_loops
+    # Training mode must always run every loop, even with a threshold set.
+    final_model.train()
+    try:
+        with torch.no_grad():
+            trained = final_model.encode(spatial, gvec, early_exit_kl=1e3)
+    finally:
+        final_model.eval()
+    assert trained["loops_executed"] == final_model.core_loops
+    # select_action accepts the kwarg and never invokes the belief head.
+    belief_calls = 0
+
+    def _count_belief(_module, _inputs, _output) -> None:
+        nonlocal belief_calls
+        belief_calls += 1
+
+    handle = final_model.opp_hand_belief_head.register_forward_hook(_count_belief)
+    try:
+        obs = _make_obs(0.8)
+        out = final_model.select_action(obs, deterministic=True, early_exit_kl=1e3)
+    finally:
+        handle.remove()
+    assert out is not None
+    assert belief_calls == 0

@@ -558,6 +558,13 @@ class ClashRoyaleNet(nn.Module):
             )
             self.tower_delta_head = None
 
+        # Ataraxos supervised opponent-hand belief head (training-only aux; never run in select_action).
+        self.opp_hand_belief_head = (
+            nn.Sequential(nn.Linear(hidden_dim, 64), nn.SiLU(), nn.Linear(64, NUM_DECK_CARDS))
+            if self.is_frontier
+            else None
+        )
+
         self._running_hidden: torch.Tensor | None = None
         self._init_parameters()
 
@@ -621,6 +628,8 @@ class ClashRoyaleNet(nn.Module):
         self._ortho(self.enemy_elixir_head[-1], 1.0)
         assert self.tower_delta_head is not None
         self._ortho(self.tower_delta_head[-1], 1.0)
+        assert self.opp_hand_belief_head is not None
+        self._ortho(self.opp_hand_belief_head[-1], 0.01)
         # Wait-slot prior: positive initial bias on slot 0 (wait_noop).
         with torch.no_grad():
             self.card_head[-1].bias[0] = self.wait_bias_init
@@ -669,8 +678,17 @@ class ClashRoyaleNet(nn.Module):
         slot_embs = torch.cat([wait_emb, hand_embs], dim=1) + slot_pos  # [B, 5, D]
         return hand_embs, next_emb, slot_embs
 
-    def _frontier_trunk(self, sp: torch.Tensor, g_feat: torch.Tensor) -> torch.Tensor:
-        """CoordConv + IMPALA stem + GlobalPool/SE blocks + FiLM + looped core -> [B, C, 8, 12]."""
+    def _frontier_trunk(
+        self,
+        sp: torch.Tensor,
+        g_feat: torch.Tensor,
+        early_exit_kl: float | None = None,
+    ) -> tuple[torch.Tensor, int]:
+        """CoordConv + IMPALA stem + GlobalPool/SE blocks + FiLM + looped core -> ([B, C, 8, 12], loops).
+
+        With ``early_exit_kl`` set (eval mode only, ``core_loops > 1``) the loop halts once
+        ``KL(p_{l-1} || p_l)`` of the pooled card distribution drops below the threshold.
+        """
         bsz = sp.shape[0]
         x = torch.cat([sp, self.coord_spatial.expand(bsz, -1, -1, -1)], dim=1)
         x = self.stem(x)
@@ -680,16 +698,29 @@ class ClashRoyaleNet(nn.Module):
         x = x * (1.0 + gamma[:, :, None, None]) + beta[:, :, None, None]
         recall = x
         h = x
-        for _ in range(self.core_loops):
+        halting = early_exit_kl is not None and not self.training and self.core_loops > 1
+        prev_probs: torch.Tensor | None = None
+        executed = 0
+        for l in range(self.core_loops):
             h = h + self.core_alpha * self.core(h + recall)
-        return h
+            executed = l + 1
+            if halting and l < self.core_loops - 1:
+                sp_feat = self.spatial_pool_proj(torch.cat([h.mean(dim=(2, 3)), h.amax(dim=(2, 3))], dim=1))
+                probs = F.softmax(self.card_head(self.fusion(torch.cat([sp_feat, g_feat], dim=1))), dim=-1)
+                if prev_probs is not None:
+                    kl = (prev_probs * (torch.log(prev_probs + 1e-8) - torch.log(probs + 1e-8))).sum(dim=-1).mean()
+                    if float(kl) < float(early_exit_kl):
+                        break
+                prev_probs = probs
+        return h, executed
 
     def encode(
         self,
         spatial: torch.Tensor,
         global_vector: torch.Tensor,
         hidden: torch.Tensor | None = None,
-    ) -> dict[str, torch.Tensor | None]:
+        early_exit_kl: float | None = None,
+    ) -> dict[str, Any]:
         """Run shared encoder backbone and return intermediate representations.
 
         ``hidden`` is accepted for API compatibility; without a GRU it is ignored and
@@ -705,8 +736,9 @@ class ClashRoyaleNet(nn.Module):
         )
         g_feat = self.global_mlp(g_in)
 
+        loops_executed = 0
         if self.is_frontier:
-            spatial_map = self._frontier_trunk(sp, g_feat)  # [B, 96, 8, 12]
+            spatial_map, loops_executed = self._frontier_trunk(sp, g_feat, early_exit_kl)  # [B, 96, 8, 12]
             avg_pool = spatial_map.mean(dim=(2, 3))
             max_pool = spatial_map.amax(dim=(2, 3))
             sp_feat = self.spatial_pool_proj(torch.cat([avg_pool, max_pool], dim=1))
@@ -743,6 +775,7 @@ class ClashRoyaleNet(nn.Module):
             "slot_embs": slot_embs,
             "card_logits": card_logits,
             "hidden": next_hidden,
+            "loops_executed": loops_executed,
         }
 
     def decode_zone_logits(
@@ -814,6 +847,8 @@ class ClashRoyaleNet(nn.Module):
             "win_logit": win_logit,
             "enemy_elixir": enemy_elixir,
         }
+        if self.opp_hand_belief_head is not None:
+            out["opp_hand_logits"] = self.opp_hand_belief_head(ctx)
         if isinstance(self.value_head, DualGammaCategoricalCritic):
             short_logits, long_logits = self.value_head.logits(ctx)
             _, _, value = self.value_head.decode(short_logits, long_logits)
@@ -835,6 +870,7 @@ class ClashRoyaleNet(nn.Module):
         deterministic: bool = False,
         hidden: torch.Tensor | None = None,
         use_internal_hidden: bool = False,
+        early_exit_kl: float | None = None,
     ) -> dict[str, Any]:
         """Select a legal canonical action and telemetry dict from an observation."""
         t0 = time.perf_counter()
@@ -871,7 +907,7 @@ class ClashRoyaleNet(nn.Module):
             tile_mask = tile_mask.reshape(1, TACTICAL_ROWS, TACTICAL_COLS)
 
         h_in = self._running_hidden if (use_internal_hidden and hidden is None) else hidden
-        encoded = self.encode(spatial, global_vec, hidden=h_in)
+        encoded = self.encode(spatial, global_vec, hidden=h_in, early_exit_kl=early_exit_kl)
         if use_internal_hidden and encoded["hidden"] is not None:
             self._running_hidden = encoded["hidden"].detach()
 
@@ -981,6 +1017,12 @@ def select_action(
     obs: Mapping[str, Any],
     deterministic: bool = False,
     hidden: torch.Tensor | None = None,
+    early_exit_kl: float | None = None,
 ) -> dict[str, Any]:
     """Module-level wrapper calling model.select_action(obs, deterministic=...)."""
-    return model.select_action(obs, deterministic=deterministic, hidden=hidden)
+    return model.select_action(
+        obs,
+        deterministic=deterministic,
+        hidden=hidden,
+        early_exit_kl=early_exit_kl,
+    )

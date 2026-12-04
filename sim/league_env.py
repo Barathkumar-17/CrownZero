@@ -1221,6 +1221,15 @@ class ClashRoyaleEnv(gym.Env):
             "legal_tile_mask": legal_tile_mask,
         }
 
+    def _opp_hand_multihot(self) -> list[float]:
+        """Ataraxos belief ground truth: 1.0 for each card id in the opponent's current 4-card hand."""
+        out = [0.0] * NUM_CARDS
+        if self._players is not None:
+            for cid in self._players[1].hand:
+                if 0 <= int(cid) < NUM_CARDS:
+                    out[int(cid)] = 1.0
+        return out
+
     def _build_info(self, *, illegal_action: bool) -> dict[str, Any]:
         ally, enemy = self._players
         ally_crowns = self._crowns_for(0)
@@ -1247,6 +1256,7 @@ class ClashRoyaleEnv(gym.Env):
             "enemy_king_active": enemy.towers[2].active,
             "num_units": len(self._units),
             "illegal_action": illegal_action,
+            "opp_hand_multihot": self._opp_hand_multihot(),
         }
 
     @staticmethod
@@ -1357,7 +1367,9 @@ class VectorizedClashEnv:
             if (terminated or truncated) and self.auto_reset:
                 info["final_observation"] = obs
                 info["final_info"] = dict(info)
-                obs, _ = env.reset()
+                obs, reset_info = env.reset()
+                # Top-level label refers to the (post-reset) observation returned for this slot.
+                info["opp_hand_multihot"] = reset_info["opp_hand_multihot"]
             self._write_obs(i, obs)
             infos.append(info)
 
@@ -1368,6 +1380,10 @@ class VectorizedClashEnv:
             self._truncateds_batch.copy(),
             infos,
         )
+
+    def current_opp_hand_multihot(self) -> np.ndarray:
+        """``[num_envs, 8]`` float32 opponent-hand multi-hot for each env's current observation."""
+        return np.asarray([b._opp_hand_multihot() for b in self._base_envs], dtype=np.float32)
 
     def close(self) -> None:
         for env in self.envs:

@@ -20,6 +20,7 @@ from ml.train_bc import TrajectoryBCDataset, split_train_val_indices
 from ml.train_ppo_league import (
     FrameStackManager,
     LeagueManager,
+    RunningRewardScaler,
     _collect_rollout,
     _policy_kl_terms,
     _ppo_update,
@@ -34,6 +35,7 @@ from ml.train_ppo_league import (
     mirror_zone_index,
     mirror_zone_logits,
     policy_loss_per_sample,
+    repo_adjust_advantages,
     resolve_critic_warmup_updates,
     snapshot_params,
     train_ppo_league,
@@ -576,3 +578,226 @@ def test_fast_end_to_end_two_update_ppo_smoke(tmp_path: Path) -> None:
     assert stats["mirror_loss"] > 0.0
     reloaded = build_model("final")
     reloaded.load_state_dict(torch.load(summary["final_ckpt"], map_location="cpu", weights_only=True), strict=True)
+
+
+# ---------------------------------------------------------------------------
+# 6. 2025-2026 RL upgrades: SimBaV2 scaler, REPO, Ataraxos belief, SEC, ResFiT
+# ---------------------------------------------------------------------------
+
+
+def test_running_reward_scaler_welford_and_clipping() -> None:
+    scaler = RunningRewardScaler(clip=10.0, min_std=1e-3)
+    assert scaler.std == 1.0
+
+    # Constant zero batch uses min_std floor safely without NaN.
+    z = np.zeros((4, 2), dtype=np.float32)
+    out_z = scaler(z)
+    assert np.all(out_z == 0.0) and np.all(np.isfinite(out_z))
+
+    # Multi-batch Welford variance matches exact population std.
+    scaler2 = RunningRewardScaler(clip=10.0, min_std=1e-3)
+    b1 = np.array([-2.0, 0.0, 2.0, 4.0], dtype=np.float32)
+    b2 = np.array([-4.0, 1.0, 3.0, 6.0], dtype=np.float32)
+    scaler2.update(b1)
+    scaler2.update(b2)
+    all_r = np.concatenate([b1, b2])
+    expected_std = float(np.std(all_r, ddof=0))
+    assert scaler2.std == pytest.approx(expected_std, rel=1e-5)
+
+    # Sign is preserved (no mean shift) and extreme values clip to [-10, 10].
+    scaled = scaler2.scale(np.array([-1e4, -expected_std, 0.0, expected_std, 1e4], dtype=np.float32))
+    assert scaled.dtype == np.float32
+    assert scaled[0] == pytest.approx(-10.0)
+    assert scaled[1] == pytest.approx(-1.0, rel=1e-5)
+    assert scaled[2] == pytest.approx(0.0)
+    assert scaled[3] == pytest.approx(1.0, rel=1e-5)
+    assert scaled[4] == pytest.approx(10.0)
+
+
+def test_repo_adjust_advantages_formula_and_ppo_integration() -> None:
+    adv = torch.tensor([1.0, 1.0, -1.0, -1.0])
+    old_logp = torch.tensor([-0.1, -8.0, -0.1, -20.0])  # -20 clamps to -10
+    assert torch.equal(repo_adjust_advantages(adv, old_logp, repo_coef=0.0), adv)
+
+    coef = 0.02
+    got = repo_adjust_advantages(adv, old_logp, repo_coef=coef)
+    raw = adv - coef * adv.abs() * old_logp.clamp(-10.0, 0.0) / 10.0
+    expected = (raw - raw.mean()) / (raw.std(unbiased=False) + 1e-8)
+    assert torch.allclose(got, expected, atol=1e-6)
+    # Lower-probability action (logp=-8) gets a larger advantage than high-prob action (logp=-0.1).
+    assert float(got[1]) > float(got[0])
+    assert float(got[3]) > float(got[2])
+
+    torch.manual_seed(11)
+    model = build_model("sparse_mlp")
+    stats = _ppo_update(model, _adamw(model), _synthetic_rollout(16, seed=11), **_UPDATE_KW, repo_coef=0.02)
+    assert math.isfinite(stats["loss"]) and math.isfinite(stats["pg_loss"])
+
+
+def test_ataraxos_opp_hand_multihot_env_and_belief_loss() -> None:
+    from sim.league_env import ClashRoyaleEnv, VectorizedClashEnv
+
+    env = ClashRoyaleEnv(seed=13)
+    _, info0 = env.reset(seed=13)
+    assert "opp_hand_multihot" in info0
+    mh0 = info0["opp_hand_multihot"]
+    assert len(mh0) == 8
+    assert sum(mh0) == pytest.approx(4.0)
+    assert set(mh0).issubset({0.0, 1.0})
+    assert env._players is not None
+    expected0 = [1.0 if i in env._players[1].hand else 0.0 for i in range(8)]
+    assert mh0 == expected0
+
+    _, _, _, _, info1 = env.step({"action_card_slot": 0, "action_zone_xy": [0, 0]})
+    assert len(info1["opp_hand_multihot"]) == 8
+    assert sum(info1["opp_hand_multihot"]) == pytest.approx(4.0)
+
+    vec = VectorizedClashEnv(num_envs=2, seed=13)
+    vec.reset(seed=13)
+    cur = vec.current_opp_hand_multihot()
+    assert cur.shape == (2, 8) and cur.dtype == np.float32
+    assert np.allclose(cur.sum(axis=1), 4.0)
+    vec.close()
+
+    # Belief BCE loss runs and updates opp_hand_belief_head on 'final' model.
+    torch.manual_seed(14)
+    frontier = build_model("final")
+    rollout = _synthetic_rollout(16, seed=14)
+    opp_hand = torch.zeros((16, 8), dtype=torch.float32)
+    opp_hand[:, :4] = 1.0
+    rollout["opp_hand"] = opp_hand
+    rollout["opp_hand_valid"] = torch.ones(16, dtype=torch.float32)
+    before_head = [p.detach().clone() for p in frontier.opp_hand_belief_head.parameters()]  # type: ignore[union-attr]
+    kw = dict(_UPDATE_KW, use_aux_heads=True)
+    stats = _ppo_update(frontier, _adamw(frontier), rollout, **kw, aux_belief_coef=0.15)
+    assert math.isfinite(stats["belief_loss"]) and stats["belief_loss"] > 0.0
+    after_head = list(frontier.opp_hand_belief_head.parameters())  # type: ignore[union-attr]
+    assert any(not torch.equal(b, a) for b, a in zip(before_head, after_head))
+
+    # Defensively skipped on models without opp_hand_logits (e.g. sparse_mlp).
+    mlp = build_model("sparse_mlp")
+    stats_mlp = _ppo_update(mlp, _adamw(mlp), rollout, **kw, aux_belief_coef=0.15)
+    assert stats_mlp["belief_loss"] == 0.0
+
+
+def test_sec_td0_bandit_priority_update_and_rollout_hook() -> None:
+    league, model = _league(num_envs=2, seed=21)
+    assert league.snapshot_adv_ema == [1.0, 1.0]
+    assert league.exploiter_adv_ema == [1.0, 1.0]
+
+    # Exact TD(0) update: 0.85 * ema + 0.15 * mean_abs_adv.
+    league.update_adv_ema({"snap:0": 3.0, "snap:1": 0.2, "exploiter:0": 2.0, "snap:999": 5.0})
+    assert league.snapshot_adv_ema[0] == pytest.approx(0.85 * 1.0 + 0.15 * 3.0)
+    assert league.snapshot_adv_ema[1] == pytest.approx(0.85 * 1.0 + 0.15 * 0.2)
+    assert league.exploiter_adv_ema[0] == pytest.approx(0.85 * 1.0 + 0.15 * 2.0)
+
+    # Exact SEC priority formula: 0.7 * max(0.05, 1 - wr)^2 + 0.3 * (adv_ema / max_adv_ema).
+    assert LeagueManager.sec_priority(0.5, 1.3, 2.0) == pytest.approx(0.7 * 0.25 + 0.3 * (1.3 / 2.0))
+    assert LeagueManager.sec_priority(1.0, 1.0, 1.0) == pytest.approx(0.7 * 0.05**2 + 0.3 * 1.0)
+
+    # With equal win rates, higher adv_ema gets strictly higher PFSP probability.
+    ids, probs = league.pfsp_probs()
+    p = dict(zip(ids, probs))
+    assert p["snap:0"] > p["snap:1"]
+
+    # Rollout hook feeds mean |adv| per env_opp_id back into LeagueManager.
+    league.env_opp_id = ["snap:0", "snap:1"]
+    env = _FakeVecEnv(2, {})
+    stack = FrameStackManager(2, frame_stack=1)
+    obs = env.obs()
+    stack.reset_all(obs["spatial_grid"])
+    before_ema = list(league.snapshot_adv_ema)
+    _collect_rollout(
+        env,
+        model,
+        stack,
+        obs,
+        rollout_steps=4,
+        gamma=0.99,
+        gae_lambda=0.95,
+        use_legal_masks=True,
+        device=torch.device("cpu"),
+        ep_returns_running=np.zeros(2, dtype=np.float32),
+        completed_returns=[],
+        completed_wins=[],
+        reward_scaler=RunningRewardScaler(),
+        opp_id_fn=lambda i: league.env_opp_id[i],
+        adv_stats_fn=league.update_adv_ema,
+    )
+    assert league.snapshot_adv_ema != before_ema
+
+
+@pytest.mark.parametrize("variant", ["final", "sparse_mlp"])
+def test_finetune_live_residual_adapter_mode_and_folding(tmp_path: Path, variant: str) -> None:
+    import ml.finetune_live as fl
+
+    # CLI flag defaults False for backward compatibility and enables with --residual-adapter.
+    args_default = fl.parse_args(["--checkpoint", "a.pt", "--data", "d.npz", "--out", "o.pt"])
+    assert args_default.residual_adapter is False
+    args_res = fl.parse_args(["--checkpoint", "a.pt", "--data", "d.npz", "--out", "o.pt", "--residual-adapter"])
+    assert args_res.residual_adapter is True
+
+    torch.manual_seed(31)
+    base_model = build_model(variant).eval()
+    base_state = {k: v.detach().clone() for k, v in base_model.state_dict().items()}
+    ckpt = tmp_path / f"init_{variant}.pt"
+    torch.save(base_state, ckpt)
+
+    # Zero-initialized adapter produces bit-for-bit identical logits before training.
+    sp_t = torch.rand((2, 14, 16, 12))
+    gv_t = torch.from_numpy(_global_vec(2, np.random.default_rng(31)))
+    with torch.no_grad():
+        ref_out = base_model(sp_t, gv_t)
+    adapted = build_model(variant).eval()
+    adapted.load_state_dict(base_state, strict=True)
+    adapters = fl.attach_residual_adapters(adapted)
+    assert len(adapters) == 2
+    trainable_names = [n for n, p in adapted.named_parameters() if p.requires_grad]
+    assert trainable_names and all("delta_" in n for n in trainable_names)
+    with torch.no_grad():
+        ad_out = adapted(sp_t, gv_t)
+    assert torch.equal(ad_out["card_logits"], ref_out["card_logits"])
+    assert torch.equal(ad_out["zone_logits"], ref_out["zone_logits"])
+
+    # Full finetune_live run with residual_adapter=True folds into a standard checkpoint.
+    n = 8
+    rng = np.random.default_rng(32)
+    sp = rng.random((n, 14, 16, 12), dtype=np.float32)
+    sp[:, 13] = 1.0
+    gv = _global_vec(n, rng)
+    npz_path = tmp_path / f"states_{variant}.npz"
+    np.savez_compressed(
+        npz_path,
+        spatial_grid=sp,
+        global_vector=gv,
+        legal_card_mask=np.ones((n, 5), dtype=np.uint8),
+        legal_tile_mask=np.ones((n, 8, 12), dtype=np.uint8),
+        timestamps=np.arange(n, dtype=np.int64) * 500,
+        action_card_slot=rng.integers(1, 5, size=n).astype(np.int64),
+        action_zone_idx=rng.integers(0, NUM_ZONES, size=n).astype(np.int64),
+    )
+
+    out_ckpt = tmp_path / f"cal_{variant}.pt"
+    summary = fl.finetune_live(
+        checkpoint_path=ckpt,
+        data_path=npz_path,
+        out_path=out_ckpt,
+        variant=variant,
+        frame_stack=1,
+        epochs=2,
+        batch_size=4,
+        lr=1e-2,
+        device_name="cpu",
+        residual_adapter=True,
+    )
+    assert summary["residual_adapter"] is True
+    assert math.isfinite(summary["end_loss"])
+
+    saved_state = torch.load(out_ckpt, map_location="cpu", weights_only=True)
+    reloaded = build_model(variant)
+    reloaded.load_state_dict(saved_state, strict=True)
+
+    changed = {k for k in base_state if not torch.equal(saved_state[k], base_state[k])}
+    assert changed, "residual adapter did not update action head weights"
+    allowed_prefixes = ("card_head.2.", "zone_decoder.3.", "zone_head.2.")
+    assert all(k.startswith(allowed_prefixes) for k in changed), sorted(changed)

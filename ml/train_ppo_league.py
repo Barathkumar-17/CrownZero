@@ -439,6 +439,70 @@ def make_frozen_copy(model: torch.nn.Module) -> torch.nn.Module:
     return clone
 
 
+class RunningRewardScaler:
+    """Running unit-variance reward scaling (SimBaV2, arXiv:2502.15280).
+
+    Welford/Chan running mean+variance over every reward seen; ``scale(r) = clip(r / max(std, 1e-3), +-10)``.
+    Rewards are *not* mean-shifted (only divided by the std) so their sign/ordering is preserved.
+    """
+
+    def __init__(self, clip: float = 10.0, min_std: float = 1e-3) -> None:
+        self.count = 0
+        self.mean = 0.0
+        self.m2 = 0.0
+        self.clip = float(clip)
+        self.min_std = float(min_std)
+
+    @property
+    def std(self) -> float:
+        return float(np.sqrt(self.m2 / self.count)) if self.count > 1 else 1.0
+
+    def update(self, rewards: np.ndarray | float) -> None:
+        x = np.asarray(rewards, dtype=np.float64).reshape(-1)
+        n_b = x.size
+        if n_b == 0:
+            return
+        mean_b = float(x.mean())
+        m2_b = float(((x - mean_b) ** 2).sum())
+        n_a = self.count
+        tot = n_a + n_b
+        delta = mean_b - self.mean
+        self.mean += delta * n_b / tot
+        self.m2 += m2_b + delta * delta * n_a * n_b / tot
+        self.count = tot
+
+    def scale(self, rewards: np.ndarray) -> np.ndarray:
+        denom = max(self.std, self.min_std)
+        return np.clip(np.asarray(rewards, dtype=np.float32) / denom, -self.clip, self.clip).astype(np.float32)
+
+    def __call__(self, rewards: np.ndarray) -> np.ndarray:
+        """Update statistics with ``rewards`` then return the scaled copy."""
+        self.update(rewards)
+        return self.scale(rewards)
+
+
+def repo_adjust_advantages(
+    adv: torch.Tensor,
+    old_logp: torch.Tensor,
+    repo_coef: float,
+    select: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """REPO-R entropy-preserving advantage (Petrenko et al., ICLR 2026, arXiv:2603.11682).
+
+    ``adv' = adv - c * |adv| * clamp(old_logp, -10, 0) / 10`` then re-normalised over ``select`` samples.
+    Low-probability (very negative log-prob) actions get a larger advantage bump, preserving entropy.
+    """
+    if repo_coef <= 0.0:
+        return adv
+    adj = adv - repo_coef * adv.abs() * old_logp.detach().clamp(-10.0, 0.0) / 10.0
+    if select is None:
+        select = torch.ones_like(adj, dtype=torch.bool)
+    if int(select.sum().item()) > 1:
+        ref = adj[select]
+        adj = (adj - ref.mean()) / (ref.std(unbiased=False) + 1e-8)
+    return adj
+
+
 def compute_gae(
     rewards: np.ndarray,
     values: np.ndarray,
@@ -589,7 +653,7 @@ def _evaluate_factored_actions(
         "win_logit": out["win_logit"].reshape(-1),
         "enemy_elixir": out["enemy_elixir"].reshape(-1),
     }
-    for key in ("value_short_logits", "value_long_logits"):
+    for key in ("value_short_logits", "value_long_logits", "opp_hand_logits"):
         if key in out:
             result[key] = out[key]
     return result
@@ -638,6 +702,8 @@ def _ppo_update(
     theta0: list[torch.Tensor] | None = None,
     l2_init_coef: float = 0.0,
     critic_only: bool = False,
+    aux_belief_coef: float = 0.15,
+    repo_coef: float = 0.0,
 ) -> dict[str, float]:
     """Run PPO-family minibatch epochs.
 
@@ -662,7 +728,7 @@ def _ppo_update(
         k: []
         for k in (
             "loss", "pg_loss", "vf_loss", "entropy", "approx_kl", "mirror_loss",
-            "kickstart_kl", "magnet_kl", "l2_init", "clipfrac",
+            "kickstart_kl", "magnet_kl", "l2_init", "clipfrac", "belief_loss",
         )
     }
     mb_size = max(1, min(minibatch_size, total_samples))
@@ -716,6 +782,8 @@ def _ppo_update(
             if int(sel.sum().item()) > 1:
                 ref = mb_adv[sel]
                 mb_adv = (mb_adv - ref.mean()) / (ref.std(unbiased=False) + 1e-8)
+            if repo_coef > 0.0:
+                mb_adv = repo_adjust_advantages(mb_adv, rollout["old_logp"][idx], repo_coef, sel)
 
             pg_per = policy_loss_per_sample(
                 ratio, mb_adv, clip_eps, policy_loss_type, clip_eps_high=clip_eps_high, dual_clip_c=dual_clip_c
@@ -744,6 +812,22 @@ def _ppo_update(
                         rollout["elixir_target"][idx][ex_valid],
                     )
                     loss = loss + aux_elixir_coef * ex_loss
+
+            # Ataraxos supervised opponent-hand belief loss (only if the model exposes the head).
+            if (
+                use_aux_heads
+                and aux_belief_coef > 0.0
+                and "opp_hand_logits" in ev
+                and "opp_hand" in rollout
+            ):
+                hand_valid = rollout["opp_hand_valid"][idx] > 0.5 if "opp_hand_valid" in rollout else None
+                if hand_valid is None or bool(hand_valid.any()):
+                    h_logits, h_tgt = ev["opp_hand_logits"], rollout["opp_hand"][idx]
+                    if hand_valid is not None:
+                        h_logits, h_tgt = h_logits[hand_valid], h_tgt[hand_valid]
+                    belief_loss = torch.nn.BCEWithLogitsLoss()(h_logits, h_tgt.to(h_logits.dtype))
+                    loss = loss + aux_belief_coef * belief_loss
+                    stats["belief_loss"].append(float(belief_loss.detach().item()))
 
             # DrAC / RAD: pi(f(s)) should equal f(pi(s)) and V(f(s)) = V(s). Uses no ratio,
             # so it is safe with the stored (un-mirrored) old_log_prob.
@@ -845,6 +929,9 @@ def _collect_rollout(
     gamma_long: float | None = None,
     adv_short_weight: float = 0.3,
     episode_end_fn: EpisodeEndFn | None = None,
+    reward_scaler: RunningRewardScaler | None = None,
+    opp_id_fn: Callable[[int], str | None] | None = None,
+    adv_stats_fn: Callable[[dict[str, float]], None] | None = None,
 ) -> tuple[dict[str, torch.Tensor], dict[str, np.ndarray]]:
     """Collect a vectorised rollout and compute dual-gamma GAE advantages and aux targets.
 
@@ -874,6 +961,10 @@ def _collect_rollout(
     buf_elixir_valid = np.zeros((rollout_steps, num_envs), dtype=np.float32)
     buf_win = np.zeros((rollout_steps, num_envs), dtype=np.float32)
     buf_win_valid = np.zeros((rollout_steps, num_envs), dtype=np.float32)
+    buf_opp_hand = np.zeros((rollout_steps, num_envs, 8), dtype=np.float32)
+    buf_opp_hand_valid = np.zeros((rollout_steps, num_envs), dtype=np.float32)
+    buf_opp_ids: list[list[str | None]] = []
+    hand_fn = getattr(vec_env, "current_opp_hand_multihot", None)
 
     ep_step_starts = [0 for _ in range(num_envs)]
     stacked = stack_mgr.current()
@@ -891,6 +982,11 @@ def _collect_rollout(
         buf_global[t] = gvec
         buf_cm[t] = cm.astype(np.bool_, copy=False)
         buf_tm[t] = tm.astype(np.bool_, copy=False)
+        if callable(hand_fn):
+            buf_opp_hand[t] = hand_fn()
+            buf_opp_hand_valid[t] = 1.0
+        if opp_id_fn is not None:
+            buf_opp_ids.append([opp_id_fn(i) for i in range(num_envs)])
 
         with torch.inference_mode():
             act_out = _sample_factored_actions(
@@ -936,6 +1032,9 @@ def _collect_rollout(
             if "enemy_elixir" in final_info:
                 buf_elixir[t, i] = float(np.clip(final_info["enemy_elixir"], 0.0, 10.0))
                 buf_elixir_valid[t, i] = 1.0
+            if not callable(hand_fn) and "opp_hand_multihot" in final_info:
+                buf_opp_hand[t, i] = np.asarray(final_info["opp_hand_multihot"], dtype=np.float32)
+                buf_opp_hand_valid[t, i] = 1.0
             if dones[i]:
                 win_val = float(final_info.get("win", 0.5))
                 completed_returns.append(float(ep_returns_running[i]))
@@ -960,9 +1059,20 @@ def _collect_rollout(
         next_val_s = last_critic["value_short"].cpu().numpy()
         next_val_l = last_critic["value_long"].cpu().numpy()
 
-    adv_s, ret_s = compute_gae(buf_rew, buf_val_s, buf_done, next_val_s, g_short, gae_lambda)
-    adv_l, ret_l = compute_gae(buf_rew, buf_val_l, buf_done, next_val_l, g_long, gae_lambda)
+    gae_rew = reward_scaler(buf_rew) if reward_scaler is not None else buf_rew
+    adv_s, ret_s = compute_gae(gae_rew, buf_val_s, buf_done, next_val_s, g_short, gae_lambda)
+    adv_l, ret_l = compute_gae(gae_rew, buf_val_l, buf_done, next_val_l, g_long, gae_lambda)
     advantages = (w_short * adv_s + w_long * adv_l).astype(np.float32)
+
+    if adv_stats_fn is not None and buf_opp_ids:
+        sums: dict[str, list[float]] = {}
+        abs_adv = np.abs(advantages)
+        for t_i, row in enumerate(buf_opp_ids):
+            for e_i, oid in enumerate(row):
+                if oid is not None:
+                    sums.setdefault(oid, []).append(float(abs_adv[t_i, e_i]))
+        if sums:
+            adv_stats_fn({k: float(np.mean(v)) for k, v in sums.items()})
     returns = (w_short * ret_s + w_long * ret_l).astype(np.float32)
 
     flat_n = rollout_steps * num_envs
@@ -987,6 +1097,8 @@ def _collect_rollout(
         "win_valid": _t(buf_win_valid),
         "elixir_target": _t(buf_elixir),
         "elixir_valid": _t(buf_elixir_valid),
+        "opp_hand": _t(buf_opp_hand, 8),
+        "opp_hand_valid": _t(buf_opp_hand_valid),
     }
     return batch, obs
 
@@ -1040,6 +1152,10 @@ class LeagueManager:
         self.snapshots: list[dict[str, torch.Tensor]] = []
         self.snapshot_ids: list[int] = []
         self.snapshot_losses: list[float] = []
+        # SEC (Self-Evolving Curriculum, ICLR 2026): per-opponent TD(0) EMA of mean |advantage|.
+        self.snapshot_adv_ema: list[float] = []
+        self.exploiter_adv_ema: list[float] = [1.0 for _ in self.exploiters]
+        self.sec_alpha = 0.15
         self._next_snapshot_id = 0
         self._snapshot_cache: dict[int, ClashRoyaleNet] = {}
         self._latest_model: ClashRoyaleNet | None = None
@@ -1056,10 +1172,12 @@ class LeagueManager:
         self.snapshots.append(state)
         self.snapshot_ids.append(snap_id)
         self.snapshot_losses.append(0.5)
+        self.snapshot_adv_ema.append(1.0)
         if len(self.snapshots) > self.max_snapshots:
             self.snapshots.pop(0)
             old_id = self.snapshot_ids.pop(0)
             self.snapshot_losses.pop(0)
+            self.snapshot_adv_ema.pop(0)
             self._snapshot_cache.pop(old_id, None)
         return snap_id
 
@@ -1090,10 +1208,38 @@ class LeagueManager:
         x = float(np.clip(main_win_rate, 0.0, 1.0))
         return (1.0 - x) ** 2 + 1e-3
 
+    def _adv_emas(self) -> list[float]:
+        return list(self.snapshot_adv_ema) + list(self.exploiter_adv_ema)
+
+    def update_adv_ema(self, mean_abs_adv: dict[str, float]) -> None:
+        """SEC TD(0) bandit update: ``ema <- 0.85 * ema + 0.15 * mean|A|`` per opponent id."""
+        a = self.sec_alpha
+        for opp_id, val in mean_abs_adv.items():
+            if opp_id.startswith("snap:"):
+                sid = int(opp_id.split(":", 1)[1])
+                if sid in self.snapshot_ids:
+                    k = self.snapshot_ids.index(sid)
+                    self.snapshot_adv_ema[k] = (1.0 - a) * self.snapshot_adv_ema[k] + a * float(val)
+            elif opp_id.startswith("exploiter:"):
+                k = int(opp_id.split(":", 1)[1])
+                if 0 <= k < len(self.exploiter_adv_ema):
+                    self.exploiter_adv_ema[k] = (1.0 - a) * self.exploiter_adv_ema[k] + a * float(val)
+
+    @staticmethod
+    def sec_priority(main_win_rate: float, adv_ema: float, max_adv_ema: float) -> float:
+        """``0.7 * max(0.05, 1 - wr)^2 + 0.3 * adv_ema / max_adv_ema``."""
+        learn = adv_ema / max_adv_ema if max_adv_ema > 0.0 else 0.0
+        return 0.7 * max(0.05, 1.0 - float(main_win_rate)) ** 2 + 0.3 * learn
+
     def pfsp_probs(self) -> tuple[list[str], np.ndarray]:
         cands = self._pfsp_candidates()
         ids = [c[0] for c in cands]
-        weights = np.asarray([self.pfsp_weight(1.0 - loss) for _, loss in cands], dtype=np.float64)
+        emas = self._adv_emas()
+        max_ema = max(emas) if emas else 1.0
+        weights = np.asarray(
+            [self.sec_priority(1.0 - loss, ema, max_ema) for (_, loss), ema in zip(cands, emas)],
+            dtype=np.float64,
+        )
         return ids, weights / weights.sum()
 
     def record_result(self, opp_id: str, main_win: float) -> None:
@@ -1342,6 +1488,9 @@ def train_ppo_league(
     aux_win_coef = float(config.get("aux_win_coef", 0.25))
     aux_elixir_coef = float(config.get("aux_elixir_coef", 0.05))
     max_grad_norm = float(config.get("max_grad_norm", 0.5))
+    aux_belief_coef = float(config.get("aux_belief_coef", 0.15))
+    repo_coef = float(config.get("repo_coef", 0.02))
+    use_reward_scaling = bool(config.get("use_reward_scaling", True))
 
     # Frontier PPO knobs (all overridable from YAML).
     policy_loss_type = str(config.get("policy_loss_type", "spo")).strip().lower()
@@ -1412,6 +1561,8 @@ def train_ppo_league(
         auto_reset=True,
     )
     stack_mgr = FrameStackManager(num_envs=num_envs, frame_stack=frame_stack)
+    reward_scaler = RunningRewardScaler() if use_reward_scaling else None
+    exploiter_reward_scaler = RunningRewardScaler() if use_reward_scaling else None
     obs, _ = vec_env.reset(seed=seed)
     stack_mgr.reset_all(obs["spatial_grid"])
 
@@ -1523,6 +1674,13 @@ def train_ppo_league(
                     gamma_long=gamma_long,
                     adv_short_weight=adv_short_weight,
                     episode_end_fn=_on_main_episode_end,
+                    reward_scaler=reward_scaler,
+                    opp_id_fn=(
+                        (lambda i: league.env_opp_id[i] if i < len(league.env_opp_id) else None)
+                        if (stage == 3 and league is not None)
+                        else None
+                    ),
+                    adv_stats_fn=league.update_adv_ema if (stage == 3 and league is not None) else None,
                 )
                 env_steps += steps_per_update
 
@@ -1553,6 +1711,8 @@ def train_ppo_league(
                     theta0=theta0,
                     l2_init_coef=l2_init_coef,
                     critic_only=critic_only,
+                    aux_belief_coef=aux_belief_coef,
+                    repo_coef=repo_coef,
                 )
                 last_loss = ppo_stats["loss"]
                 last_stats = ppo_stats
@@ -1606,6 +1766,7 @@ def train_ppo_league(
                             gamma_long=gamma_long,
                             adv_short_weight=adv_short_weight,
                             episode_end_fn=_on_exploiter_episode_end,
+                            reward_scaler=exploiter_reward_scaler,
                         )
                         _ppo_update(
                             model=league.exploiters[exp_idx],
@@ -1626,6 +1787,8 @@ def train_ppo_league(
                             dual_clip_c=dual_clip_c,
                             zone_entropy_weight=zone_entropy_weight,
                             target_kl=target_kl,
+                            aux_belief_coef=aux_belief_coef,
+                            repo_coef=repo_coef,
                         )
 
                 # Curriculum progression across Stage 1 -> Stage 2 -> Stage 3. New opponents take

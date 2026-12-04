@@ -26,6 +26,7 @@ from typing import Any
 
 import numpy as np
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -210,6 +211,78 @@ def _derive_hp_win_anchor(global_vec: torch.Tensor) -> torch.Tensor:
     return torch.sigmoid(2.0 * diff)
 
 
+class ResidualLogitAdapter(nn.Module):
+    """Zero-initialized residual action adapter (ResFiT, arXiv:2509.19301).
+
+    Wraps a frozen final ``nn.Linear`` or ``nn.Conv2d`` action head layer and learns
+    an additive zero-initialized weight/bias delta that folds cleanly back into the
+    base layer before checkpoint saving.
+    """
+
+    def __init__(self, base: nn.Linear | nn.Conv2d) -> None:
+        super().__init__()
+        if not isinstance(base, (nn.Linear, nn.Conv2d)):
+            raise TypeError(f"ResidualLogitAdapter expects nn.Linear or nn.Conv2d, got {type(base).__name__}")
+        self.base = base
+        for p in self.base.parameters():
+            p.requires_grad_(False)
+        self.delta_weight = nn.Parameter(torch.zeros_like(base.weight))
+        if base.bias is not None:
+            self.delta_bias: nn.Parameter | None = nn.Parameter(torch.zeros_like(base.bias))
+        else:
+            self.register_parameter("delta_bias", None)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        w = self.base.weight + self.delta_weight
+        b = (self.base.bias + self.delta_bias) if (self.base.bias is not None and self.delta_bias is not None) else self.base.bias
+        if isinstance(self.base, nn.Linear):
+            return F.linear(x, w, b)
+        return F.conv2d(
+            x,
+            w,
+            b,
+            stride=self.base.stride,
+            padding=self.base.padding,
+            dilation=self.base.dilation,
+            groups=self.base.groups,
+        )
+
+    @torch.no_grad()
+    def fold_into_base(self) -> nn.Linear | nn.Conv2d:
+        """Merge the learned residual delta into the base layer and return it."""
+        self.base.weight.add_(self.delta_weight)
+        if self.base.bias is not None and self.delta_bias is not None:
+            self.base.bias.add_(self.delta_bias)
+        return self.base
+
+
+def attach_residual_adapters(model: nn.Module) -> list[ResidualLogitAdapter]:
+    """Freeze all base weights and attach zero-init residual adapters to action heads."""
+    for p in model.parameters():
+        p.requires_grad_(False)
+    adapters: list[ResidualLogitAdapter] = []
+    for head_name in ("card_head", "zone_decoder", "zone_head"):
+        head = getattr(model, head_name, None)
+        if isinstance(head, nn.Sequential) and len(head) > 0 and isinstance(head[-1], (nn.Linear, nn.Conv2d)):
+            adapter = ResidualLogitAdapter(head[-1])
+            head[-1] = adapter
+            adapters.append(adapter)
+    if not adapters:
+        raise ValueError("No compatible action head layers found for ResidualLogitAdapter.")
+    return adapters
+
+
+def fold_residual_adapters(model: nn.Module) -> int:
+    """Fold all attached ResidualLogitAdapter layers back into standard base layers."""
+    folded = 0
+    for head_name in ("card_head", "zone_decoder", "zone_head"):
+        head = getattr(model, head_name, None)
+        if isinstance(head, nn.Sequential) and len(head) > 0 and isinstance(head[-1], ResidualLogitAdapter):
+            head[-1] = head[-1].fold_into_base()
+            folded += 1
+    return folded
+
+
 def finetune_live(
     checkpoint_path: str | Path,
     data_path: str | Path,
@@ -224,6 +297,7 @@ def finetune_live(
     device_name: str | None = None,
     seed: int = 42,
     mirror_aug: bool = True,
+    residual_adapter: bool = False,
 ) -> dict[str, Any]:
     """Run sim-to-real calibration on live phone states.npz and save calibrated .pt."""
     _set_seed(seed)
@@ -243,7 +317,11 @@ def finetune_live(
     for p in teacher.parameters():
         p.requires_grad_(False)
 
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+    if residual_adapter:
+        attach_residual_adapters(model)
+
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    optimizer = torch.optim.AdamW(trainable_params, lr=lr, weight_decay=1e-4)
 
     sp_all = torch.from_numpy(data["spatial"]).to(device)
     gv_all = torch.from_numpy(data["global_vec"]).to(device)
@@ -355,11 +433,14 @@ def finetune_live(
 
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            torch.nn.utils.clip_grad_norm_(trainable_params, 1.0)
             optimizer.step()
             batch_losses.append(float(loss.detach().item()))
 
         epoch_losses.append(float(np.mean(batch_losses)) if batch_losses else 0.0)
+
+    if residual_adapter:
+        fold_residual_adapters(model)
 
     out_target = Path(out_path)
     if out_target.suffix.lower() != ".pt":
@@ -376,6 +457,7 @@ def finetune_live(
         "samples": n_samples,
         "mode": "supervised_bc_plus_kl" if has_actions else "self_distillation_calibration",
         "mirror_aug": bool(mirror_aug),
+        "residual_adapter": bool(residual_adapter),
         "epochs": epochs,
         "start_loss": epoch_losses[0] if epoch_losses else 0.0,
         "end_loss": epoch_losses[-1] if epoch_losses else 0.0,
@@ -397,6 +479,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--lr", type=float, default=1e-4, help="Calibration learning rate.")
     parser.add_argument("--anchor-kl", type=float, default=0.5, help="Teacher KL regularization strength.")
     parser.add_argument("--no-mirror", action="store_true", help="Disable exact 2x left-right mirrored batches.")
+    parser.add_argument(
+        "--residual-adapter",
+        action="store_true",
+        help="ResFiT mode: freeze base weights and train zero-init residual action adapters, then fold into .pt.",
+    )
     parser.add_argument("--device", default=None, help="Device override (cpu or cuda).")
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
     return parser.parse_args(argv)
@@ -417,6 +504,7 @@ def main(argv: list[str] | None = None) -> int:
         device_name=args.device,
         seed=args.seed,
         mirror_aug=not args.no_mirror,
+        residual_adapter=bool(args.residual_adapter),
     )
     print(
         f"[finetune_live] mode={summary['mode']} samples={summary['samples']} "
