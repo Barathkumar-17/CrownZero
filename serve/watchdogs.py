@@ -184,7 +184,20 @@ class Supervisor:
                     restarted.append(child.name)
         return restarted
 
+    def _check_default_policy_model(self) -> None:
+        """Say plainly that the default policy model is missing instead of restarting a crashing child."""
+        ps = self.children.get("policy_server")
+        if ps is None or ps.argv != DEFAULT_CHILDREN["policy_server"]:
+            return
+        model = Path(os.environ.get("POLICY_MODEL", REPO_ROOT / "stable_release/policy.pt"))
+        if not model.is_file():
+            sys.exit(
+                f"[watchdogs] policy model not found: {model}\n"
+                "Export a blank-weight model first (README, Quick start), or set POLICY_MODEL to a TorchScript .pt."
+            )
+
     def run(self) -> None:
+        self._check_default_policy_model()
         self.start()
         while not self._stop.is_set():
             self.check_once()
@@ -254,14 +267,6 @@ def main(argv: list[str] | None = None) -> None:
         children["mock_vision"] = MOCK_VISION_CMD
     if args.only:
         children = {k: v for k, v in children.items() if k in args.only}
-
-    if children.get("policy_server") == DEFAULT_CHILDREN["policy_server"]:
-        model = Path(os.environ.get("POLICY_MODEL", REPO_ROOT / "stable_release/policy.pt"))
-        if not model.is_file():
-            sys.exit(
-                f"[watchdogs] policy model not found: {model}\n"
-                "Export a blank-weight model first (README, Quick start), or set POLICY_MODEL to a TorchScript .pt."
-            )
 
     sup = Supervisor(children, log_dir=args.log_dir)
 
