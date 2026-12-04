@@ -262,8 +262,10 @@ def overlay(im):
 
 def live(out, max_s=170.0):
     from vision.phone_capture import PhoneCapture
+    from vision.tap_logger import TapLogger
     out = Path(out)
     (out / "frames").mkdir(parents=True, exist_ok=False)
+    taps = TapLogger(out / "taps.jsonl")
     cap, ex, rows, ms = PhoneCapture(), Extractor(), [], []
     t0, tick, miss = time.time(), 0, 0
     try:
@@ -287,8 +289,10 @@ def live(out, max_s=170.0):
                 rows.append((s["spatial"], s["glob"], s["card_mask"], s["tile_mask"], ts, stale))
     finally:
         cap.close()
+        taps.close()
     if not rows:
         sys.exit("no match frames seen")
+    print(f"finger lifts logged: {taps.count}")
     print(f"extract_p95={np.percentile(ms, 95):.1f}ms")
     return save(out, rows)
 
