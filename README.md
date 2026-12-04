@@ -220,7 +220,7 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 | State extraction on a live match | 124 of 124 states passed the contract checks (61 s recording) |
 | Deck recognition | All 8 cards read correctly from a live hand |
 | Simulator speed | Earlier README figure: 14,000 to 20,000 steps/s with 64 environments, about 3,500 with one. No script in the repo backed it, so treat it as unverified. Measure it with `python scripts/bench_sim.py` |
-| SpatialPolicyNet forward pass | p95 2.3 to 2.6 ms, laptop under heavy load, 4 threads |
+| `SpatialPolicyNet` forward pass (the other model, not `ClashRoyaleNet` v2) | p95 2.3 to 2.6 ms, laptop under heavy load, 4 threads. Earlier figure, not re-measured; see [Latency](#latency) for `ClashRoyaleNet` v2 |
 | State to action, full processes | p95 4.0 ms (max 38 ms) |
 | Policy server killed | Actions back in 1.0 to 1.5 s |
 | USB cable pulled mid-match | Back 1.0 s after it is plugged in again |
