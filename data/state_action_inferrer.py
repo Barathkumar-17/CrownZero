@@ -1,6 +1,7 @@
 """Canonical states (+ optional tap log) -> (state, action) labels for behavioural cloning.
 
     python -m data.state_action_inferrer STATES.jsonl [--taps TAPS.jsonl] [--stamp 1.1.0] [--out LABELS.jsonl]
+    python -m data.state_action_inferrer STATES.jsonl --taps TAPS.jsonl --accuracy [--first-n 20]
 
 Card slot: from the hand and elixir change between two consecutive states. A play of hand slot i
 between state a and state b means slot i held a known card k in a, holds something else in b, and
@@ -17,7 +18,7 @@ A play with no matching arena tap keeps action_zone_xy = None.
 
 Every label is checked with contracts.validators.validate_action_for_state before it is kept.
 
-Accuracy (accuracy_report): every arena tap in the tap log is a ground-truth play mark (hand-card taps are
+Accuracy (--accuracy): every arena tap in the tap log is a ground-truth play mark (hand-card taps are
 ignored). The first N marks are paired with the nearest inferred play within 1.0 s, each play used at
 most once, and the match rate is checked against the >= 85% on 20 marks target (AGENT_MASTER_SPEC
 section 4). Built and tested on synthetic states and taps only: no real recorded match with a tap
@@ -257,8 +258,15 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--taps", type=Path, help="tap log JSONL: timestamp_ms, x, y (screen fractions)")
     p.add_argument("--stamp", help=f"override schema_version before validation (current: {SCHEMA_VERSION})")
     p.add_argument("--out", type=Path, help="write one label per line here")
+    p.add_argument("--accuracy", action="store_true", help="score inferred plays against arena taps (needs --taps)")
+    p.add_argument("--first-n", type=int, default=20, help="marks scored by --accuracy (default 20)")
     args = p.parse_args(argv)
+    if args.accuracy and not args.taps:
+        p.error("--accuracy needs --taps: the arena taps are the ground-truth play marks")
     frames = load_states(args.states, args.stamp)
+    if args.accuracy:
+        print(format_accuracy(accuracy_report(frames, load_taps(args.taps), first_n=args.first_n)))
+        return
     result = infer(frames, load_taps(args.taps) if args.taps else ())
     if args.out:
         args.out.write_text("".join(json.dumps(label_record(l)) + "\n" for l in result.labels), encoding="utf-8")
