@@ -49,8 +49,20 @@ def refusal(s, slot, row, col):
 
 
 def screen_size():
-    out = subprocess.run(["adb", "shell", "wm", "size"], capture_output=True, text=True, check=True).stdout
-    return map(int, re.findall(r"(\d+)x(\d+)", out)[-1])  # last line = override size if one is set
+    """(W, H) of the phone; RuntimeError if there is no usable phone or its shape does not fit calibration.json."""
+    try:
+        r = subprocess.run(["adb", "shell", "wm", "size"], capture_output=True, text=True, timeout=10)
+    except FileNotFoundError:
+        raise RuntimeError("adb is not installed or not on PATH") from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("adb did not answer within 10 s") from None
+    sizes = re.findall(r"(\d+)x(\d+)", r.stdout)
+    if r.returncode or not sizes:
+        raise RuntimeError(f"no usable phone: {(r.stderr or r.stdout).strip() or 'adb gave no screen size'}")
+    W, H = map(int, sizes[-1])  # last line = override size if one is set
+    if abs(W / H / (1080 / 2408) - 1) > .02:  # boxes are screen fractions, so only the shape matters; also catches landscape
+        raise RuntimeError(f"screen is {W}x{H}, but calibration.json was made on 1080x2408 portrait: recalibrate first")
+    return W, H
 
 
 def fresh_state():
@@ -75,7 +87,10 @@ def main():
     if bool(a.message) == bool(a.action) or len(a.action) not in (0, 3):
         p.error("give either SLOT ROW COL or --message")
     act = from_message(sys.stdin.read() if a.message == "-" else Path(a.message).read_text()) if a.message else a.action
-    pts = taps(*act, *screen_size())
+    try:
+        pts = taps(*act, *screen_size())
+    except (RuntimeError, ValueError) as e:
+        sys.exit(f"ERROR {e}")
     if not pts:
         print("wait: no tap")
         return

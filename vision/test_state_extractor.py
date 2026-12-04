@@ -151,6 +151,21 @@ def test_executor_refuses_illegal():
     assert refusal(rich | {"cards": ["fireball"] * 5}, 1, 2, 5) is None  # spells go anywhere
 
 
+def test_screen_size_errors_are_clear(monkeypatch):
+    def adb(out="", err="", code=0):
+        monkeypatch.setattr(adb_executor.subprocess, "run", lambda *a, **k: adb_executor.subprocess.CompletedProcess(a, code, out, err))
+        return adb_executor.screen_size
+    assert adb("Physical size: 1080x2408\n")() == (1080, 2408)
+    assert adb("Physical size: 1080x2408\nOverride size: 720x1605\n")() == (720, 1605)
+    for args, text in ((("", "error: no devices/emulators found", 1), "no devices"), (("Physical size: 2408x1080",), "recalibrate"),
+                       (("Physical size: 1080x1920",), "recalibrate"), (("",), "no screen size")):
+        with pytest.raises(RuntimeError, match=text):
+            adb(*args)()
+    monkeypatch.setattr(adb_executor.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()))
+    with pytest.raises(RuntimeError, match="not installed"):
+        adb_executor.screen_size()
+
+
 def test_live_never_taps_when_refused(monkeypatch):
     calls = []
     monkeypatch.setattr(adb_executor, "fresh_state", lambda: None)
