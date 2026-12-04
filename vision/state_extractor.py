@@ -55,15 +55,16 @@ def gold(im, box):
 
 
 def bar_fill(im, box, ally):
-    """Filled fraction of an HP bar (white = hit flash). The fill is one run from the left edge; colour or white
-    anywhere else, or white past the coloured fill, is a spell flash over the track -> None (unreadable)."""
+    """Filled fraction of an HP bar (white = hit flash). A real fill is one unbroken run, so colour or white after a
+    gap is a spell flash over the empty track -> None (unreadable). White touching the end of the fill is kept: it
+    looks the same as a real hit flash on part of the fill (cards recording, frame 82)."""
     c = crop(im, box).astype(int).mean(0)
     r, g, b = c.T
     col = (b > r + 60) & (b > 170) if ally else (r > g + 90) & (r > 170)
     on = col | (c.min(1) > 215)
     if on.any():
         i = np.flatnonzero(on)
-        if i[0] > .08 * len(on) or np.diff(i).max(initial=1) > 2 or col.sum() > .1 * len(on) and i[-1] > np.flatnonzero(col)[-1] + 1:
+        if np.diff(i).max(initial=1) > 2:
             return None
         return (i[-1] + 1) / len(on)
     empty = np.abs(c - (65, 80, 113)).max(1) < 30  # bare ally track; enemy/king tracks fall through to None

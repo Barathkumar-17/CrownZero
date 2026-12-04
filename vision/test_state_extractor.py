@@ -91,7 +91,7 @@ def test_spell_flash_past_the_fill_is_not_hp():
         H, W = im.shape[:2]
         assert abs(bar_fill(im, box, True) - hp) < .035  # the genuine hit flash (whole fill white) still reads
         x0, x1, y0, y1 = int(box[0] * W), int(box[2] * W), int(box[1] * H) - 3, int(box[3] * H) + 3
-        for col, spans in (((255, 255, 255), ((.4, .9), (.6, .9), (.8, 1))), ((180, 220, 255), ((.6, .9), (.8, 1)))):
+        for col, spans in (((255, 255, 255), ((.6, .9), (.8, 1))), ((180, 220, 255), ((.6, .9), (.8, 1)))):  # flash apart from the fill
             for a, b in spans:
                 fl = im.copy()
                 fl[y0:y1, x0 + int(a * (x1 - x0)):x0 + int(b * (x1 - x0))] = col
@@ -258,3 +258,21 @@ def test_cards_recording():
 def test_second_known_elixir():
     s = Extractor()(load(STEP10))
     assert s["time_left"] == 171 and abs(s["glob"][0] - .9) < 1e-6
+
+
+def test_partial_hit_flash_keeps_tower_hp_current():
+    """A tower under fire: HP drops and the right part of the fill flashes white, inside the bar only. That is a real
+    reading, not a spell flash: dropping it leaves the previous HP for a frame (the shift test_cards_recording saw at
+    frame 82 of the cards recording, which is not in git)."""
+    im, box = load(HERE / "fixtures/units_0046.png"), CAL["towers"]["ally_left"]["bar"]  # ally_left at hp .443
+    H, W = im.shape[:2]
+    x0, x1, y0, y1 = int(box[0] * W), int(box[2] * W), int(box[1] * H), int(box[3] * H) + 1
+    end, new = x0 + int(.443 * (x1 - x0)) + 2, x0 + int(.38 * (x1 - x0))
+    hit = im.copy()
+    hit[y0:y1, new:end] = (65, 80, 113)  # HP falls to .38: that part of the bar is empty track now
+    hit[y0:y1, new - int(.4 * (new - x0)):new] = 255  # and the right 40% of what is left flashes white
+    ex, unc = Extractor(), []
+    ex.off = (0, 0)  # this frame has no readable timer, so drive the tower bookkeeping directly
+    assert abs(ex.tower(im, "ally_left", unc, "global_13") - .443) < .035
+    hp = ex.tower(hit, "ally_left", unc, "global_13")
+    assert abs(hp - .38) < .035 and not unc, (hp, unc)
