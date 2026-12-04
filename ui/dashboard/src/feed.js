@@ -58,9 +58,18 @@ export function decodeBoard(vision) {
 // `?ws=url[,url]` overrides both; mock_publisher.py / realistic_mock.py send one combined envelope instead.
 export const STATE_URL = 'ws://127.0.0.1:8765'
 export const ACTION_URL = 'ws://127.0.0.1:8766'
+const ALLOWED_WS_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]'])
+export function isSafeWsUrl(raw) {
+  try {
+    const u = new URL(raw)
+    return (u.protocol === 'ws:' || u.protocol === 'wss:') && ALLOWED_WS_HOSTS.has(u.hostname)
+  } catch {
+    return false
+  }
+}
 export function feedUrls() {
   const q = new URLSearchParams(location.search).get('ws')
-  const urls = q ? q.split(',').map((s) => s.trim()).filter(Boolean) : []
+  const urls = q ? q.split(',').map((s) => s.trim()).filter(isSafeWsUrl) : []
   return urls.length ? urls : [STATE_URL, ACTION_URL]
 }
 export const feedUrl = () => feedUrls()[0]

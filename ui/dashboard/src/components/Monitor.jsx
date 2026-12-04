@@ -6,8 +6,8 @@ import { asset, clamp } from '../util.js'
 
 function Card({ title, aside, children, className = '' }) {
   return (
-    <section className={`card ${className}`}>
-      <header className="card__h"><span>{title}</span>{aside != null && <em>{aside}</em>}</header>
+    <section className={`card ${className}`} aria-label={title}>
+      <header className="card__h"><h2>{title}</h2>{aside != null && <em>{aside}</em>}</header>
       {children}
     </section>
   )
@@ -17,8 +17,9 @@ const last = (a) => (a.length ? a[a.length - 1] : null)
 function Delta({ data, scale = 1, unit = '', digits = 0 }) {
   if (data.length < 2) return null
   const d = (data[data.length - 1] - data[data.length - 2]) * scale
-  if (Math.abs(d) < 0.5 * 10 ** -digits) return <span className="delta delta--flat">0{unit}</span>
-  return <span className={`delta ${d > 0 ? 'delta--up' : 'delta--down'}`}><i>{d > 0 ? '↗' : '↘'}</i>{Math.abs(d).toFixed(digits)}{unit}</span>
+  if (Math.abs(d) < 0.5 * 10 ** -digits) return <span className="delta delta--flat" aria-label={`No change, 0${unit}`}>0{unit}</span>
+  const mag = Math.abs(d).toFixed(digits)
+  return <span className={`delta ${d > 0 ? 'delta--up' : 'delta--down'}`} aria-label={`${d > 0 ? 'Up' : 'Down'} ${mag}${unit}`}><i aria-hidden="true">{d > 0 ? '↗' : '↘'}</i>{mag}{unit}</span>
 }
 function pctl(a, q) { if (!a.length) return null; const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(q * s.length))] }
 const mmss = (ms) => { const s = Math.floor(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }
@@ -28,8 +29,8 @@ export function WinProbCard({ hist }) {
   const pct = v == null ? null : Math.round(clamp(v, 0, 1) * 100)
   return (
     <Card title="Win probability" aside="last 30 s" className="card--wide winprob-card">
-      <div className="big"><span key={pct}>{pct ?? '–'}</span><small>%</small><Delta data={hist.win} scale={100} unit=" pt" /></div>
-      <Chart series={[{ data: hist.win.map((x) => x * 100) }]} lo={0} hi={100} ticks={[100, 50, 0]} fmt={(x) => `${Math.round(x)}%`} h={168} smooth={2} />
+      <div className="big" aria-live="polite"><span key={pct}>{pct ?? '–'}</span><small>%</small><Delta data={hist.win} scale={100} unit=" pt" /></div>
+      <Chart label="Win probability over the last 30 seconds" series={[{ data: hist.win.map((x) => x * 100) }]} lo={0} hi={100} ticks={[100, 50, 0]} fmt={(x) => `${Math.round(x)}%`} h={168} smooth={2} />
     </Card>
   )
 }
@@ -37,17 +38,17 @@ export function WinProbCard({ hist }) {
 export function ElixirCard({ hist }) {
   return (
     <Card title="Elixir" aside="you vs enemy estimate" className="elixir-card">
-      <div className="big"><span>{last(hist.mine) == null ? '–' : last(hist.mine).toFixed(1)}</span><small>you</small></div>
-      <Chart series={[{ data: hist.enemy, tone: 'soft' }, { data: hist.mine }]} lo={0} hi={10} ticks={[10, 5, 0]} fmt={(x) => x.toFixed(0)} h={168} legend={[['You', 'main'], ['Enemy', 'soft']]} />
+      <div className="big" aria-live="polite"><span>{last(hist.mine) == null ? '–' : last(hist.mine).toFixed(1)}</span><small>you</small></div>
+      <Chart label="Your elixir versus estimated enemy elixir over the last 30 seconds" series={[{ data: hist.enemy, tone: 'soft' }, { data: hist.mine }]} lo={0} hi={10} ticks={[10, 5, 0]} fmt={(x) => x.toFixed(0)} h={168} legend={[['You', 'main'], ['Enemy', 'soft']]} />
     </Card>
   )
 }
 
 function Tile({ title, aside, value, unit, delta, children }) {
   return (
-    <section className="card tile">
-      <header className="card__h"><span>{title}</span>{aside != null && <em>{aside}</em>}</header>
-      <div className="big"><span>{value}</span><small>{unit}</small>{delta}</div>
+    <section className="card tile" aria-label={title}>
+      <header className="card__h"><h2>{title}</h2>{aside != null && <em>{aside}</em>}</header>
+      <div className="big" aria-live="polite"><span>{value}</span><small>{unit}</small>{delta}</div>
       {children}
     </section>
   )
@@ -57,7 +58,7 @@ export function EnemyElixirTile({ hist }) {
   const v = last(hist.enemy)
   return (
     <Tile title="Enemy elixir" aside="estimate" value={v == null ? '–' : clamp(v, 0, 10).toFixed(1)} unit="/ 10" delta={<Delta data={hist.enemy} digits={1} />}>
-      <Chart series={[{ data: hist.enemy }]} lo={0} hi={10} ticks={[]} h={56} xlabels={false} fmt={(x) => x.toFixed(1)} />
+      <Chart label="Estimated enemy elixir sparkline" series={[{ data: hist.enemy }]} lo={0} hi={10} ticks={[]} h={56} xlabels={false} fmt={(x) => x.toFixed(1)} />
     </Tile>
   )
 }
@@ -134,7 +135,7 @@ export function TowersCard({ towers }) {
             <div key={k} className="mini" data-side={k[0] === 'a' ? 'ally' : 'enemy'}>
               <span>{label}</span>
               <b>{pc == null ? '–' : pc}<small>%</small></b>
-              <i style={{ '--p': pc ?? 0 }} />
+              <i role="progressbar" aria-label={`${label} tower health`} aria-valuenow={pc ?? 0} aria-valuemin={0} aria-valuemax={100} style={{ '--p': pc ?? 0 }} />
             </div>
           )
         })}

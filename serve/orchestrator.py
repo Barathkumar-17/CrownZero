@@ -86,7 +86,11 @@ class PhoneSource:
             print(f"[orchestrator] REFUSED {move}: {why}", flush=True)
             return False
         (x1, y1), (x2, y2) = self.executor.taps(*move, *self.screen)
-        cmd = f"input tap {x1} {y1}; sleep 0.15; input tap {x2} {y2}"  # the pause lets the card selection register
+        w, h = int(self.screen[0]), int(self.screen[1])
+        coords = [int(x1), int(y1), int(x2), int(y2)]
+        if not (0 <= coords[0] <= w and 0 <= coords[1] <= h and 0 <= coords[2] <= w and 0 <= coords[3] <= h):
+            raise ValueError(f"tap coordinates out of screen bounds {self.screen}: {coords}")
+        cmd = f"input tap {coords[0]} {coords[1]}; sleep 0.15; input tap {coords[2]} {coords[3]}"  # the pause lets the card selection register
         print(f"[orchestrator] {'LIVE' if self.live else 'DRY-RUN'} {move}: adb shell '{cmd}'", flush=True)
         if self.live:
             subprocess.run(["adb", "shell", cmd], check=True, timeout=2)

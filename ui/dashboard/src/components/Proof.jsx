@@ -25,10 +25,11 @@ function Curve({ id, title, series }) {
   const top = live[live.length - 1] // headline number = the last (final league) run
   const last = top.data[top.data.length - 1]
   return (
-    <div className="lvl3">
-      <div className="hd"><span className="t-overline c">{title}</span><span className="t-data" style={{ color: 'var(--text-quiet)' }}>{top.name} · step {last[0]}</span></div>
+    <section className="lvl3" aria-label={title}>
+      <div className="hd"><h2 className="t-overline c" style={{ margin: 0 }}>{title}</h2><span className="t-data" style={{ color: 'var(--text-quiet)' }}>{top.name} · step {last[0]}</span></div>
       <div className="lat"><span className="big">{fmt(last[1], id)}</span></div>
-      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" style={{ width: '100%', height: 150, marginTop: 12, display: 'block' }}>
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label={`${title} curve, latest value ${fmt(last[1], id)} at step ${last[0]}`} style={{ width: '100%', height: 150, marginTop: 12, display: 'block' }}>
+        <title>{`${title}: ${fmt(last[1], id)} at step ${last[0]}`}</title>
         {live.map((r) => {
           const pts = r.data.map((d) => `${sx(d[0]).toFixed(1)},${sy(d[1]).toFixed(1)}`).join(' ')
           return (
@@ -39,7 +40,7 @@ function Curve({ id, title, series }) {
           )
         })}
       </svg>
-    </div>
+    </section>
   )
 }
 
@@ -96,21 +97,21 @@ function Clips({ clips }) {
   const restart = () => { [a.current, b.current].forEach((v) => { if (v) v.currentTime = 0 }) }
   const Pane = ({ label, src, r }) => (
     <figure style={{ margin: 0 }}>
-      <div className="t-overline c" style={{ marginBottom: 10 }}>{label}</div>
+      <figcaption className="t-overline c" style={{ marginBottom: 10 }}>{label}</figcaption>
       {src
-        ? <video ref={r} src={asset(src)} muted loop playsInline preload="metadata" style={{ width: '100%', borderRadius: 'var(--radius-lg)', background: 'var(--bg-inset)', display: 'block', aspectRatio: '16 / 10', maxHeight: '38vh', objectFit: 'contain' }} />
+        ? <video ref={r} src={asset(src)} aria-label={`${label} training replay clip`} muted loop playsInline preload="metadata" style={{ width: '100%', borderRadius: 'var(--radius-lg)', background: 'var(--bg-inset)', display: 'block', aspectRatio: '16 / 10', maxHeight: '38vh', objectFit: 'contain' }} />
         : <div style={{ aspectRatio: '16 / 10', maxHeight: '38vh', borderRadius: 'var(--radius-lg)', background: 'var(--bg-inset)', display: 'grid', placeItems: 'center', color: 'var(--text-quiet)' }} className="t-data">Clip not exported yet</div>}
     </figure>
   )
   return (
-    <div className="lvl2">
-      <div className="hd"><span className="t-overline c">Epoch 1 vs final</span>
-        <span className="seg" style={{ padding: 3 }}><button onClick={toggle} aria-pressed="false">{playing ? 'Pause' : 'Play both'}</button><button onClick={restart} aria-pressed="false">Restart</button></span></div>
+    <section className="lvl2" aria-label="Epoch 1 versus final comparison clips">
+      <div className="hd"><h2 className="t-overline c" style={{ margin: 0 }}>Epoch 1 vs final</h2>
+        <span className="seg" role="group" aria-label="Replay controls" style={{ padding: 3 }}><button type="button" onClick={toggle} aria-pressed={playing}>{playing ? 'Pause' : 'Play both'}</button><button type="button" onClick={restart}>Restart</button></span></div>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-5)', marginTop: 'var(--space-4)' }}>
         <Pane label="Epoch 1" src={clips?.epoch1} r={a} />
         <Pane label="Final" src={clips?.final} r={b} />
       </div>
-    </div>
+    </section>
   )
 }
 

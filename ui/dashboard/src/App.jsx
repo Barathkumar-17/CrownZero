@@ -23,17 +23,18 @@ export default function App() {
 
   return (
     <div className="app">
+      <a href="#main-content" className="skip-link">Skip to main content</a>
       <Sprite />
       <Sidebar state={sb} setState={setSb} tab={tab} onTab={setTab} status={status} />
-      <div className="main">
+      <main id="main-content" className="main" tabIndex={-1}>
         <Topbar title={tab === 'live' ? 'Live battle' : 'Proof of learning'} lastAt={frame?.at} status={status} />
         <div className="scroll">
           {tab === 'live' ? (
             <div className="page" data-stale={stale}>
               <Heading title="Live battle" sub={sub} source={source} onSource={onSource} />
               <div className="row-a">
-                <section className="card hero-card">
-                  <header className="card__h"><span>Board</span><em>{p ? (p.action_card_slot === 0 ? 'Holding elixir (wait)' : `Plays slot ${p.action_card_slot} at ${p.action_zone_xy?.join(', ')}`) : ''}</em></header>
+                <section className="card hero-card" aria-labelledby="board-heading">
+                  <header className="card__h"><h2 id="board-heading">Board</h2><em aria-live="polite">{p ? (p.action_card_slot === 0 ? 'Holding elixir (wait)' : `Plays slot ${p.action_card_slot} at ${p.action_zone_xy?.join(', ')}`) : ''}</em></header>
                   <div className="hero">
                     <Arena board={frame?.board} heat={p?.heatmap_8x12} zone={p?.action_zone_xy} plays={p?.top3_plays} />
                     <Hand vision={frame?.vision} policy={p} />
@@ -57,7 +58,7 @@ export default function App() {
             </div>
           ) : <Proof />}
         </div>
-      </div>
+      </main>
     </div>
   )
 }

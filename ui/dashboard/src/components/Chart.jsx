@@ -14,7 +14,7 @@ export function niceMax(v, step = 0.5) { return Math.max(step, Math.ceil((v * 1.
 // smooth = passes of a 3-point moving average applied to the drawn line only (hover still reads raw values).
 const smoothen = (d, n) => { let a = d; for (let p = 0; p < n; p++) a = a.map((v, i) => (a[Math.max(0, i - 1)] + v + a[Math.min(a.length - 1, i + 1)]) / 3); return a }
 
-export default function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.toFixed(1), h = 120, legend, xlabels = true, smooth = 0 }) {
+export default function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.toFixed(1), h = 120, legend, xlabels = true, smooth = 0, label = 'Time series chart' }) {
   if (smooth) series = series.map((s) => ({ ...s, raw: s.data, data: smoothen(s.data, smooth) }))
   const ref = useRef(null)
   const [hover, setHover] = useState(null)
@@ -32,6 +32,11 @@ export default function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.to
     const r = ref.current.getBoundingClientRect()
     setHover(Math.max(0, Math.min(WINDOW - 1, Math.round(((e.clientX - r.left) / r.width) * (WINDOW - 1)))))
   }
+  const onKeyDown = (e) => {
+    if (e.key === 'ArrowLeft') { e.preventDefault(); setHover((h0) => Math.max(0, (h0 ?? WINDOW - 1) - 1)) }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); setHover((h0) => Math.min(WINDOW - 1, (h0 ?? WINDOW - 1) + 1)) }
+    else if (e.key === 'Escape') { setHover(null) }
+  }
   const val = (s, idx, key = 'data') => { const k = idx - (WINDOW - s.data.length); return k >= 0 ? (s[key] || s.data)[k] : null }
   const hv = hover == null ? null : series.map((s) => val(s, hover))       // dot sits on the drawn line
   const hraw = hover == null ? null : series.map((s) => val(s, hover, 'raw')) // tooltip shows the real value
@@ -43,11 +48,11 @@ export default function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.to
     <div className="chart">
       {legend && <div className="chart__legend">{legend.map(([t, tone]) => <span key={t} className={`key key--${tone}`}>{t}</span>)}</div>}
       <div className={`chart__body${yt.length ? '' : ' no-y'}`} style={{ gridTemplateRows: `${h}px auto` }}>
-        {yt.length > 0 && <div className="chart__y">{yt.map((t, i) => <span key={i}>{fmt(t)}</span>)}</div>}
-        <div className="chart__plot" ref={ref} onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
-          {yt.map((t, i) => <div key={i} className="chart__grid" style={{ top: `${Yf(t) * 100}%` }} />)}
-          <div className="chart__area" style={{ clipPath: clip }} />
-          <svg viewBox="0 0 300 100" preserveAspectRatio="none">
+        {yt.length > 0 && <div className="chart__y" aria-hidden="true">{yt.map((t, i) => <span key={i}>{fmt(t)}</span>)}</div>}
+        <div className="chart__plot" ref={ref} role="img" aria-label={label} tabIndex={0} onMouseMove={onMove} onMouseLeave={() => setHover(null)} onKeyDown={onKeyDown} onBlur={() => setHover(null)}>
+          {yt.map((t, i) => <div key={i} className="chart__grid" aria-hidden="true" style={{ top: `${Yf(t) * 100}%` }} />)}
+          <div className="chart__area" aria-hidden="true" style={{ clipPath: clip }} />
+          <svg viewBox="0 0 300 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
             {series.map((s, i) => s.data.length > 1 && <polyline key={i} points={poly(s.data)} className={`ln ln--${s.tone || 'main'}`} vectorEffect="non-scaling-stroke" />)}
           </svg>
           {live && (

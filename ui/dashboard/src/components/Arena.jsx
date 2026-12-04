@@ -20,7 +20,6 @@ function visibleUnits(units) {
     .filter((u) => !TOWERS.some((t) => Math.hypot(u.x - t[1], u.y - t[2]) < t[3] / 2 + 4))
     .map((u) => ({ ...u, x: Math.min(114, Math.max(6, u.x)), y: Math.min(156, Math.max(12, u.y)) }))
 }
-const HEAT = ['--heat-1', '--heat-2', '--heat-3', '--heat-4', '--heat-5']
 
 export function Sprite() {
   return (
@@ -72,7 +71,7 @@ function Unit({ u }) {
 
 const Base = memo(function Base() {
   return (
-    <svg className="cr-arena__svg" viewBox="0 0 120 160">
+    <svg className="cr-arena__svg" viewBox="0 0 120 160" aria-hidden="true" focusable="false">
       <rect width="120" height="160" fill="url(#p-tiles)" />
       <rect width="120" height="80" fill="var(--arena-enemy-wash)" />
       <rect y="80" width="120" height="80" fill="var(--arena-ally-wash)" />
@@ -103,15 +102,19 @@ export default function Arena({ board, heat, zone, plays }) {
   const max = flat.reduce((m, v) => (v > m ? v : m), 0)
   const cells = Array.from({ length: 96 }, (_, i) => flat[i] ?? 0)
   const [r, c] = zone || [0, 0]
+  const units = visibleUnits(board?.units || [])
+  const allyCount = units.filter((u) => u.team === 'a').length
+  const enemyCount = units.length - allyCount
+  const label = `Arena board with ${allyCount} ally units and ${enemyCount} enemy units${zone ? `, target zone row ${r} column ${c}` : ''}`
   return (
-    <div className="cr-arena">
+    <div className="cr-arena" role="img" aria-label={label}>
       <Base />
-      <div className="cr-arena__heat">{cells.map((v, i) => <i key={i} style={heatStyle(v, max)} />)}</div>
-      {(plays || []).slice(1, 3).map((p, i) => <div key={i} className={`cr-arena__rank cr-arena__rank--${i + 2}`} style={{ '--r': p.zone[0], '--c': p.zone[1] }} />)}
-      {zone && <div className="cr-arena__pick" style={{ '--r': r, '--c': c }} />}
-      <svg className="cr-arena__svg cr-arena__svg--top" viewBox="0 0 120 160">
+      <div className="cr-arena__heat" aria-hidden="true">{cells.map((v, i) => <i key={i} style={heatStyle(v, max)} />)}</div>
+      {(plays || []).slice(1, 3).map((p, i) => <div key={i} className={`cr-arena__rank cr-arena__rank--${i + 2}`} aria-hidden="true" style={{ '--r': p.zone[0], '--c': p.zone[1] }} />)}
+      {zone && <div className="cr-arena__pick" aria-hidden="true" style={{ '--r': r, '--c': c }} />}
+      <svg className="cr-arena__svg cr-arena__svg--top" viewBox="0 0 120 160" aria-hidden="true" focusable="false">
         {TOWERS.map((d) => <Tower key={d[0]} def={d} hp={board?.towers?.[d[0]]} />)}
-        <g>{visibleUnits(board?.units || []).map((u) => <Unit key={u.id} u={u} />)}</g>
+        <g>{units.map((u) => <Unit key={u.id} u={u} />)}</g>
       </svg>
     </div>
   )

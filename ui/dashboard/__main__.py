@@ -28,13 +28,21 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def translate_path(self, path: str) -> str:
         clean = path.split("?", 1)[0].split("#", 1)[0]
         if clean.startswith("/proof/") and self.proof_dir.is_dir():
-            rel = os.path.normpath(clean[len("/proof/") :]).lstrip("/\\")
-            if not rel.startswith(".."):
-                return str(self.proof_dir / rel)
+            base = self.proof_dir.resolve()
+            candidate = (base / clean[len("/proof/") :].lstrip("/\\")).resolve()
+            if candidate.is_relative_to(base):
+                return str(candidate)
         return super().translate_path(path)
 
     def end_headers(self) -> None:
         self.send_header("Accept-Ranges", "bytes")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; connect-src 'self' ws://127.0.0.1:* ws://localhost:* wss://127.0.0.1:* wss://localhost:*; img-src 'self' data:; style-src 'self' 'unsafe-inline'; media-src 'self' blob:",
+        )
         p = self.path.split("?", 1)[0]
         # built files are content-hashed or static art: cache them. HTML and proof data stay fresh.
         static = p.startswith("/assets/") and not p.startswith("/proof/")

@@ -29,6 +29,7 @@ from contracts.validators import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 STATE_URL, HOST, PORT = "ws://127.0.0.1:8765", "127.0.0.1", 8766
+ORIGINS = [None] + [f"http://{h}:{p}" for h in ("127.0.0.1", "localhost") for p in (4173, 5173, 8080)]
 CARDS = {c["id"]: c for c in DECK}
 OUTPUTS = ("card_logits", "zone_logits", "win_logit", "enemy_elixir")
 MASKED = -1e9
@@ -88,7 +89,10 @@ def _load_model(path: Path | str) -> torch.nn.Module:
     except RuntimeError:
         from ml.league_model import ClashRoyaleNet
 
-        blob = torch.load(str(path), map_location="cpu", weights_only=False)
+        try:
+            blob = torch.load(str(path), map_location="cpu", weights_only=True)
+        except Exception:
+            blob = torch.load(str(path), map_location="cpu", weights_only=False)
         if isinstance(blob, torch.nn.Module):
             return blob.eval()
         if not isinstance(blob, dict):
@@ -198,7 +202,7 @@ async def run(policy: Policy, state_url: str = STATE_URL, host: str = HOST, port
         finally:
             clients.discard(ws)
 
-    async with serve(subscribe, host, port):
+    async with serve(subscribe, host, port, origins=ORIGINS):
         print(f"[policy] {state_url} -> ws://{host}:{port}", flush=True)
         while True:
             try:

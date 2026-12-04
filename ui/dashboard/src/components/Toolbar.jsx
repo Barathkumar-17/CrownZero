@@ -14,9 +14,9 @@ function Segmented({ value, onChange }) {
     document.fonts?.ready.then(place)
   }, [value])
   return (
-    <div className="seg" ref={ref}>
-      <div className="thumb" style={{ width: thumb.w, transform: `translateX(${thumb.x}px)` }} />
-      {SOURCES.map(([k, label]) => <button key={k} aria-pressed={value === k} onClick={() => onChange(k)}>{label}</button>)}
+    <div className="seg" ref={ref} role="group" aria-label="Input source">
+      <div className="thumb" aria-hidden="true" style={{ width: thumb.w, transform: `translateX(${thumb.x}px)` }} />
+      {SOURCES.map(([k, label]) => <button key={k} type="button" aria-pressed={value === k} onClick={() => onChange(k)}>{label}</button>)}
     </div>
   )
 }
@@ -28,7 +28,7 @@ export function Topbar({ title, lastAt, status }) {
   return (
     <header className="topbar">
       <span className="topbar__t">{title}</span>
-      <span className="topbar__u" data-live={status === 'live'}>
+      <span className="topbar__u" role="status" aria-live="polite" data-live={status === 'live'}>
         {age == null ? 'No frames yet' : age < 1.5 ? 'Updated just now' : `Last updated ${Math.round(age)} seconds ago`}
       </span>
     </header>
