@@ -4,5 +4,5 @@ vision/debug/
 data/dataset_store/phone_live_sample_*/
 
 runs/
-logs/
+/logs/
 wandb/
