@@ -70,7 +70,7 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 
 - **Done:** the full loop (phone capture, state extraction, policy server, tap executor, dashboard, watchdogs), the simulator environment, the scripted opponents, the data labelling and the model.
 - **In progress:** training the policy, and reading troop types from the phone. The live state does not yet carry troop positions, so the troop channels of the grid are empty on the phone. The simulator fills them.
-- The dashboard's *Proof of Learning* panel shows real logged curves from the league stack's fast run below. That run is a quick test of the pipeline, not a trained model: each ablation logged 256 steps (the configs set `total_steps: 500000`), over 1 to 5 evaluation episodes.
+- The dashboard's *Proof of Learning* panel shows real logged curves from the league stack's full ablation run below (200k to 500k PPO steps per ablation). All of it is in the simulator against scripted bots, not on a phone.
 
 ## League training pipeline (Slices 0 to 6)
 
@@ -88,6 +88,7 @@ A second, self-contained training stack trains `ClashRoyaleNet` (ResNet CNN + re
 | `data/augment.py` | 2× left-right mirror augmentation and `class_weights.json` |
 | `scripts/` | `run_all_ablations.py`, `freeze_release.py`, `stress_test_10_matches.py` |
 | `stable_release/v4-frozen/` | Checkpoint from the fast run, with its config, schema and SHA-256 manifest. A quick test run (256 logged steps per ablation), not a trained policy |
+| `stable_release/v3-beast/` | Best checkpoint of ablation 4 from the full run, with its config, schema and SHA-256 manifest |
 
 ```bash
 python scripts/run_all_ablations.py --fast --force-freeze     # ~2 min CPU: baselines, BC, 4 ablations, dashboard export, freeze, audit
@@ -95,7 +96,25 @@ python scripts/stress_test_10_matches.py --checkpoint stable_release/v4-frozen/m
 python -m serve.league_orchestrator --source local_sim --checkpoint stable_release/v4-frozen/model.pt
 ```
 
-`audit/BENCHMARK_REPORT.md` and `audit/logs/` hold the results of the fast run. `STATUS.md` tracks each slice, and `docs/STAGE_PITCH_AND_QA.md` has the stage script.
+`audit/BENCHMARK_REPORT.md` and `audit/logs/` hold the results of the full run (`--full`).
+
+### Full ablation run (Dec 4)
+
+On CPU, 1 seed per run (base seed 42, +17 per ablation).
+
+| Run | PPO steps | Win rate | Mean return | Games per eval |
+| --- | --- | --- | --- | --- |
+| Random baseline | - | 20.0% | -8.52 | 20 |
+| Scripted baseline | - | 45.0% | -1.03 | 20 |
+| Ablation 1: Sparse MLP | 200,704 | 41.7% | -3.12 | 12 |
+| Ablation 2: Masked CNN | 250,880 | 25.0% | -4.81 | 12 |
+| Ablation 3: Domain randomisation (BC init) | 300,032 | 16.7% | -7.64 | 12 |
+| Ablation 4: League final (BC init) | 501,760 | 27.8% | -4.64 | 18 |
+| Final checkpoint (`v3-beast`) | - | 62.5% | 3.33 | 24 |
+
+The final checkpoint's 24 games rotate through the 4 scripted bots, 6 games each, with domain randomisation in half of them. By bot it won: random 6, heavy beatdown 5, bridge spam 2.5, passive 1.5 (a draw counts as half). So it beats weak play but wins only about 1 in 3 against the two stronger bots. With 12 to 24 games and 1 seed, gaps under about 15 points are noise.
+
+Reward ablation, same day (250,880 steps each, 12 games per eval, 1 seed): `ablation_reward_balanced.yaml` ended at 37.5% win and -3.71 mean return, against 25.0% and -8.14 for `ablation_reward_defense.yaml`. Balanced is the recommended reward setting. `STATUS.md` tracks each slice, and `docs/STAGE_PITCH_AND_QA.md` has the stage script.
 
 ## Quick start
 
