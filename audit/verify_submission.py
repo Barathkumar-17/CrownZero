@@ -388,21 +388,11 @@ class SubmissionVerifier:
 
     @staticmethod
     def read_checkpoint(path: Path, torch):
-        errors: list[str] = []
-        attempts = (
-            {"map_location": "cpu", "weights_only": True},
-            {"map_location": "cpu", "weights_only": False},
-            {"map_location": "cpu"},
-        )
-        for kwargs in attempts:
-            try:
-                return torch.load(path, **kwargs)
-            except TypeError as exc:
-                errors.append(str(exc))
-            except Exception as exc:
-                errors.append(str(exc))
-        detail = errors[-1] if errors else "unknown error"
-        raise AuditError(f"cannot read checkpoint: {path}: {detail}")
+        """Load a checkpoint as plain weights only. A full pickle is refused, never executed."""
+        try:
+            return torch.load(path, map_location="cpu", weights_only=True)
+        except Exception as exc:
+            raise AuditError(f"cannot read checkpoint as plain weights (weights_only=True): {path}: {exc}") from exc
 
     @staticmethod
     def _tensor_dict(blob, torch) -> bool:

@@ -1,6 +1,6 @@
 # Behavioral-cloning warm-start config (ml/train_bc.py).
 # Switch to real data: set synthetic: false and point data_dir at a folder of
-# .npz matches in the DATA_FORMAT.md layout.
+# .npz matches in the docs/DATA_FORMAT.md layout.
 model_config: ml/configs/base.yaml
 
 data_dir: data/synthetic
