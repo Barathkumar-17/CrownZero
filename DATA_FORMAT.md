@@ -11,7 +11,7 @@ Load it with `np.load(path, allow_pickle=False)`. `ml/bc_data.validate_npz` chec
 | `zone_label` | `[T]` | int64 | `0..95` on the 8×12 tactical grid (`zone = row * 12 + col`). **Ignored when `card_label == 0`** (store 0). |
 | `card_mask` | `[T, 5]` | bool | True = legal at that frame. Index 0 (wait) must be True. |
 | `zone_mask` | `[T, 96]` | bool | True = legal **troop** placement for the frame. Spells ignore it: a hand slot whose id in `global_vec[4..7]` is a spell may target all 96 zones (same rule as `serve/policy_server.legality`). The loader expands it to a per-card `[T, 5, 96]` mask. |
-| `win_label` | `[T]` | float32 | match outcome from our side, `1.0` = win, `0.0` = loss, same value on every frame |
+| `win_label` | `[T]` | float32 | match outcome from our side, `1.0` = win, `0.0` = loss, `0.5` = unknown (a recording without `result.json`), same value on every frame |
 | `enemy_elixir` | `[T]` | float32 | enemy elixir **/ 10**, so 0.0..1.0. Same normalisation as `global_vec[0]` (`elixir_norm`). |
 
 Rules:
@@ -20,7 +20,7 @@ Rules:
 - `global_vec[4..7]` (hand card ids) must be whole numbers in `-1..7`, since they decide which slots are spells.
 - No NaN or inf values.
 - Mirroring, augmentation and wait/play balancing happen **upstream** (`data/augment.py`), not in this repo's trainer. The trainer only reweights card classes (`class_balance: true`).
-- Train/val is split **by match file**, so keep one match per file.
+- Train/val is split **by match**, so keep one match per file. Files are grouped by an optional `match_id` array (a 0-d or 1-d string array, one value per file, e.g. `"<source>_<match>"`), else by file stem with a `_mirror`, `__mirror`, `_flip` or `_flipped` suffix removed, so a mirrored copy always lands in the same split as its original.
 
 ## Switching from synthetic to real data
 

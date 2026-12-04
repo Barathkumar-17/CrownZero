@@ -4,7 +4,9 @@ Usage:
   python ml/train_bc.py --config ml/configs/bc.yaml [--seed S] [--max-minutes M]
 
 Runs on synthetic data when `synthetic: true`; real data needs only a config change
-(synthetic: false, data_dir: <folder of .npz matches>, see DATA_FORMAT.md).
+(synthetic: false, data_dir: <folder of .npz matches>, see DATA_FORMAT.md). With a `raw:`
+section (human_dir, yt_dir) the recordings are first converted into data_dir by
+data/real_matches.py; see ml/configs/bc_real.yaml.
 """
 from __future__ import annotations
 
@@ -139,6 +141,13 @@ def train(cfg: Dict[str, Any], seed: Optional[int] = None, max_minutes: Optional
 
     model_cfg = load_config(_resolve(cfg["model_config"]))
     data_dir = _resolve(cfg["data_dir"])
+    if not cfg.get("synthetic", False) and cfg.get("raw"):
+        from data.real_matches import build_processed  # lazy: synthetic runs never import it
+
+        raw = cfg["raw"]
+        written = build_processed(_resolve(raw["human_dir"]), _resolve(raw["yt_dir"]), out_dir=data_dir,
+                                  arena=raw.get("arena"))
+        print(f"built {len(written)} processed matches from recordings into {data_dir}")
     if cfg.get("synthetic", False) and not list_matches(data_dir):
         print(f"generating {cfg['synthetic_matches']} synthetic matches (T={cfg['synthetic_T']}) in {data_dir}")
         make_synthetic(int(cfg["synthetic_matches"]), int(cfg["synthetic_T"]), seed, data_dir)
@@ -237,7 +246,14 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     with open(args.config, "r", encoding="utf-8") as f:
         cfg = yaml.safe_load(f)
-    train(cfg, seed=args.seed, max_minutes=args.max_minutes)
+    try:
+        train(cfg, seed=args.seed, max_minutes=args.max_minutes)
+    except Exception as e:
+        real = sys.modules.get("data.real_matches")  # only loaded on the real-data path
+        if real is None or not isinstance(e, real.EmptyDataError):
+            raise
+        print(f"error: {e}", file=sys.stderr)
+        return 1
     return 0
 
 
