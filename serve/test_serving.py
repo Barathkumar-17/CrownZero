@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import subprocess
 import sys
 import time
@@ -22,7 +23,7 @@ if str(REPO_ROOT) not in sys.path:
 from audit.verify_submission import SubmissionVerifier
 from contracts.frame_validators import ContractError, StateFrame, Validators
 from serve.mock_publisher import MockStatePublisher
-from serve.league_orchestrator import AdbActionDispatcher, LiveOrchestrator, MockStateSource
+from serve.league_orchestrator import AdbActionDispatcher, LiveOrchestrator
 from serve.league_policy_server import PolicyEngine, RollingFrameStack
 
 
@@ -415,7 +416,7 @@ def test_adb_dispatcher_dry_run_safety():
     assert dispatcher.dispatched_commands == []
 
 
-@pytest.mark.skip(reason="ui/dashboard/src/feed.js does not export parsePolicyMessage; useFeed() reads the wrapped envelope directly")
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_orchestrator_envelope_parsed_by_dashboard_feed_js():
     async def _step():
         orch = LiveOrchestrator(engine=PolicyEngine(frame_stack=4, deterministic=True), source="local_sim")
@@ -427,7 +428,7 @@ def test_orchestrator_envelope_parsed_by_dashboard_feed_js():
     envelope = asyncio.run(_step())
     assert envelope is not None
     node_script = (
-        "import { parsePolicyMessage } from './ui/dashboard/src/feed.js';"
+        "import { parsePolicyMessage } from './ui/dashboard/src/parse.js';"
         "const parsed = parsePolicyMessage(process.argv[1]);"
         "if (!parsed) { process.exit(1); }"
         "console.log(JSON.stringify({slot: parsed.slot, zone: parsed.zone, plays: parsed.plays.length}));"

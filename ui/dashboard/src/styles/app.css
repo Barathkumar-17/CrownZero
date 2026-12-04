@@ -17,6 +17,7 @@ body { overflow: hidden; }
 .sb__nav a:hover, .sb__toggle:hover { background: var(--bg-hover); color: var(--text-primary); }
 .sb__nav a.on { background: var(--bg-active); color: var(--text-strong); }
 .sb__nav a:focus-visible, .sb__toggle:focus-visible { outline: 1px solid var(--violet-400); }
+.seg button:focus-visible, .sb__grip:focus-visible { outline: 2px solid var(--violet-400); outline-offset: 2px; }
 .sb[data-collapsed="true"] .sb__nav a { justify-content: center; padding: 10px 0; }
 .sb__toggle { padding: 6px; }
 .sb__ico { display: grid; place-items: center; flex: none; }

@@ -25,10 +25,12 @@ class Action:
 
     @staticmethod
     def wait() -> dict:
+        """Return the no-op action (slot 0)."""
         return {"action_card_slot": 0, "action_zone_xy": [0, 0]}
 
     @staticmethod
     def play(slot: int, zone: tuple[int, int]) -> dict:
+        """Return an action that plays hand slot ``slot`` (1..4) on tactical zone ``(row, col)``."""
         return {
             "action_card_slot": int(slot),
             "action_zone_xy": [int(zone[0]), int(zone[1])],
@@ -40,6 +42,7 @@ class Deck:
 
     @staticmethod
     def cards() -> dict:
+        """Return the deck from contracts/state_schema.json as ``{card_id: card}``, read once."""
         if Deck._cards is None:
             path = Path(__file__).resolve().parents[1] / "contracts" / "state_schema.json"
             with path.open(encoding="utf-8") as handle:
@@ -49,6 +52,7 @@ class Deck:
 
     @staticmethod
     def is_spell(card_id: int) -> bool:
+        """True if the card is a spell, which may be placed anywhere. Unknown ids are not spells."""
         card = Deck.cards().get(card_id)
         if card is None:
             return False
@@ -56,6 +60,7 @@ class Deck:
 
     @staticmethod
     def is_building_targeter(card_id: int) -> bool:
+        """True if the card targets buildings first (the heavy-beatdown archetype)."""
         card = Deck.cards().get(card_id)
         return card is not None and card["archetype"] == "building_targeter"
 
@@ -86,10 +91,12 @@ class ScriptedOpponent:
     ELIXIR_EPS = 1e-4
 
     def act(self, observation: dict) -> dict:
+        """Return the next action for this observation."""
         raise NotImplementedError
 
     @staticmethod
     def decode(observation: dict) -> tuple[np.ndarray, np.ndarray]:
+        """Return validated ``(spatial_grid, global_vector)`` as float32 arrays, or raise ValueError on a wrong shape."""
         spatial = np.asarray(observation["spatial_grid"], dtype=np.float32)
         global_vector = np.asarray(observation["global_vector"], dtype=np.float32)
         if spatial.shape != ScriptedOpponent.SPATIAL_SHAPE:
@@ -104,10 +111,12 @@ class ScriptedOpponent:
 
     @staticmethod
     def elixir(global_vector: np.ndarray) -> float:
+        """Current elixir in elixir units (0 to 10)."""
         return float(global_vector[0]) * ScriptedOpponent.ELIXIR_MAX
 
     @staticmethod
     def troop_zones(spatial: np.ndarray) -> tuple:
+        """All ``(row, col)`` tactical zones where a troop may be placed."""
         # A tactical tile covers two spatial rows. Both must be open for a troop.
         # Canonical order: (row, col) with row in 0..7, col in 0..11.
         mask = spatial[ScriptedOpponent.MASK_CHANNEL]
@@ -122,6 +131,7 @@ class ScriptedOpponent:
 
     @staticmethod
     def legal_plays(spatial: np.ndarray, global_vector: np.ndarray) -> list[Play]:
+        """Every affordable hand card with the zones it may be played on."""
         elixir = ScriptedOpponent.elixir(global_vector)
         troops = ScriptedOpponent.troop_zones(spatial)
         spells = tuple(
@@ -146,6 +156,7 @@ class ScriptedOpponent:
 
     @staticmethod
     def closest(zones: tuple, target: tuple[int, int]) -> tuple[int, int]:
+        """The zone nearest to ``target``; ties go to the lower row, then column."""
         tr, tc = target
         return min(
             zones,
@@ -154,6 +165,7 @@ class ScriptedOpponent:
 
     @staticmethod
     def ally_threat(spatial: np.ndarray) -> tuple[int, int] | None:
+        """Tactical zone holding the most enemy units on our half, or None if there are none."""
         # Enemy unit mass on our half (spatial rows 8..15). Row 0 is the enemy end.
         window = spatial[
             ScriptedOpponent.ENEMY_UNIT_CHANNELS,
@@ -175,6 +187,7 @@ class RandomBot(ScriptedOpponent):
         self._rng = np.random.default_rng(seed)
 
     def act(self, observation: dict) -> dict:
+        """Return the next action for this observation."""
         spatial, global_vector = self.decode(observation)
         plays = self.legal_plays(spatial, global_vector)
         slots = np.asarray([0] + [play.slot for play in plays], dtype=np.int64)
@@ -193,6 +206,7 @@ class PassiveBot(ScriptedOpponent):
     BACK = (7, 5)
 
     def act(self, observation: dict) -> dict:
+        """Return the next action for this observation."""
         spatial, global_vector = self.decode(observation)
         threat = self.ally_threat(spatial)
         if threat is None and self.elixir(global_vector) + self.ELIXIR_EPS < self.BANK_ELIXIR:
@@ -213,6 +227,7 @@ class BridgeSpamBot(ScriptedOpponent):
     TARGET = (4, 2)
 
     def act(self, observation: dict) -> dict:
+        """Return the next action for this observation."""
         spatial, global_vector = self.decode(observation)
         plays = self.legal_plays(spatial, global_vector)
         if not plays:
@@ -229,6 +244,7 @@ class HeavyBeatdownBot(ScriptedOpponent):
     TARGET = (7, 5)
 
     def act(self, observation: dict) -> dict:
+        """Return the next action for this observation."""
         spatial, global_vector = self.decode(observation)
         plays = self.legal_plays(spatial, global_vector)
         troops = [play for play in plays if not play.is_spell]

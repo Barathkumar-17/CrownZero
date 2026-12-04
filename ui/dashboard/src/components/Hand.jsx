@@ -6,7 +6,7 @@ function Drop({ n, lg }) {
 }
 
 function Card({ card, state }) {
-  if (!card) return <div className="cr-card" data-state="idle" style={{ opacity: 0.18 }} />
+  if (!card) return <div className="cr-card" data-state="idle" style={{ opacity: 0.18 }} aria-hidden="true" />
   return (
     <div className="cr-card" data-state={state}>
       <img className="cr-card__img" src={asset(`assets/cards/${card.key}.png`)} alt={card.name} draggable="false" />

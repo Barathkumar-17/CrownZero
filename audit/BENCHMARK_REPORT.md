@@ -10,7 +10,9 @@
 | Ablation 4 | 0.0000 | -16.2281 | 2 |
 | Final Checkpoint | 0.3333 | -4.5374 | 6 |
 
-Source: C:\Users\maxil\.t3\scratch\2026-12-04-https-clash-of-commits-ieeerasvitc-fdb45197\clash-ai\audit\logs
+Note: these win rates are from an earlier quick run on the old simulator.
+
+Source: audit/logs
 
 ## This run
 

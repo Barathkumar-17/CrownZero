@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
+import { classify, parsePolicyMessage } from './parse.js'
+
+export { classify, parsePolicyMessage }
 
 /* Read-only client for the Policy Server broadcast (contracts/state_schema.json,
    runtime_message_contract). It never writes game state and never waits on the
@@ -64,15 +67,6 @@ export function feedUrls() {
   return urls.length ? urls : [STATE_URL, ACTION_URL]
 }
 export const feedUrl = () => feedUrls()[0]
-
-// One message -> { state?, action? }. Accepts the combined envelope or either unwrapped message.
-export function classify(msg) {
-  if (!msg || typeof msg !== 'object') return {}
-  if (msg.policy_to_executor_and_ui || msg.vision_to_policy) return { state: msg.vision_to_policy, action: msg.policy_to_executor_and_ui }
-  if (msg.spatial_grid_b64 && msg.global_vector) return { state: msg }
-  if ('action_card_slot' in msg && 'action_zone_xy' in msg) return { action: msg }
-  return {}
-}
 
 export function useFeed() {
   const [frame, setFrame] = useState(null) // { policy, vision, board, at }

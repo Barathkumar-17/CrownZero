@@ -48,16 +48,16 @@ export default function Sidebar({ state, setState, tab, onTab, status }) {
         </button>
       </div>
       {!collapsed && <div className="sb__label">Monitor</div>}
-      <nav className="sb__nav">
+      <nav className="sb__nav" aria-label="Dashboard sections">
         {ITEMS.map(([k, label]) => (
-          <a key={k} href={`#${k}`} className={tab === k ? 'on' : ''} title={collapsed ? label : undefined} onClick={(e) => { e.preventDefault(); onTab(k) }}>
+          <a key={k} href={`#${k}`} className={tab === k ? 'on' : ''} aria-current={tab === k ? 'page' : undefined} title={collapsed ? label : undefined} onClick={(e) => { e.preventDefault(); onTab(k) }}>
             <span className="sb__ico">{Icon[k]}</span>{!collapsed && <span>{label}</span>}
           </a>
         ))}
       </nav>
       <div className="sb__foot" title={collapsed ? `Policy server: ${status}` : undefined}>
         <span className="sb__ico">{Icon.link}</span>
-        {!collapsed && <span><b>Policy server</b><em data-live={status === 'live'}>{STATUS[status]}</em></span>}
+        {!collapsed && <span><b>Policy server</b><em role="status" data-live={status === 'live'}>{STATUS[status]}</em></span>}
       </div>
       {!collapsed && <div className="sb__grip" onPointerDown={start} onDoubleClick={() => setState((v) => ({ ...v, w: 224 }))} role="separator" aria-orientation="vertical" aria-label="Resize sidebar" />}
     </aside>

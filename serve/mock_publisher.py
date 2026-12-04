@@ -128,6 +128,8 @@ class MockStatePublisher:
         """Broadcast validated frames to every connected client at ``hz``."""
         from websockets.asyncio.server import broadcast, serve
 
+        from serve.ws_security import allowed_origins
+
         clients: set = set()
 
         async def handler(ws):
@@ -138,7 +140,7 @@ class MockStatePublisher:
                 clients.discard(ws)
 
         period = 1.0 / self.hz
-        async with serve(handler, self.host, self.port):
+        async with serve(handler, self.host, self.port, origins=allowed_origins()):
             print(f"[mock] publishing on ws://{self.host}:{self.port} at {self.hz} Hz (seed={self.seed})", flush=True)
             index = 0
             next_tick = time.monotonic()

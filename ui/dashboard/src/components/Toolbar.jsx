@@ -14,7 +14,7 @@ function Segmented({ value, onChange }) {
     document.fonts?.ready.then(place)
   }, [value])
   return (
-    <div className="seg" ref={ref}>
+    <div className="seg" ref={ref} role="group" aria-label="State source">
       <div className="thumb" style={{ width: thumb.w, transform: `translateX(${thumb.x}px)` }} />
       {SOURCES.map(([k, label]) => <button key={k} aria-pressed={value === k} onClick={() => onChange(k)}>{label}</button>)}
     </div>

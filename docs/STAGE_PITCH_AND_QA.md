@@ -2,6 +2,8 @@
 
 This document provides a timed 3-minute live demonstration script and 10 technical answers for judge interrogation.
 
+Note: the checkpoint in `stable_release/v4-frozen/` is untrained frontier-model initial weights (`runs/v2_frontier_init.pt`), 1,742,593 params, origin not yet confirmed. Do not present its play as trained behaviour.
+
 ## Pre-stage checklist (T minus 5 minutes)
 
 1. Confirm `stable_release/v4-frozen/manifest.json` SHA-256 matches on both demo laptops.
