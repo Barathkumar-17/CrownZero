@@ -1,5 +1,5 @@
 """Ground truth read by eye from Training Camp recordings. Run: python3 -m pytest vision
-fixtures/ holds six frames blacked out except for the boxes the readers use (no player names), so a fresh clone is tested too.
+fixtures/ holds seven frames blacked out except for the boxes the readers use (no player names), so a fresh clone is tested too.
 The full recordings show the player account and are not committed; tests that need them skip."""
 import json, sys
 from pathlib import Path
@@ -67,6 +67,13 @@ def test_team_validator():
     # schema 1.0.0 has no "unknown next card"; every failure must be exactly that
     assert all("next_card_id" in e for e in contract_errors(message(s, 0) for s in S.values()))
     assert all(S[i]["glob"][12] == -1 for i in set(S) - set(ok))
+
+
+def test_locked_deck_frame():
+    s = Extractor()(load(HERE / "fixtures/locked_0020.png"))  # third recording, hand and next card all from the locked deck
+    assert s["cards"] == ["knight", "archers", "musketeer", "fireball", "arrows"] and s["time_left"] == 163
+    assert s["glob"][4:8].tolist() == [0, 1, 3, 6] and s["glob"][12] == 7 and s["card_mask"].tolist() == [1] * 5
+    assert not contract_errors([message(s, 0)])
 
 
 def test_locked_deck_has_templates():
