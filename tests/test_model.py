@@ -3,6 +3,7 @@ import math
 import pytest
 import torch
 
+from ml.masks import WAIT_INDEX
 from ml.model import build_model, count_params
 from tests.conftest import make_inputs
 
@@ -79,7 +80,7 @@ def test_backward(cfg):
     s, g = make_inputs(cfg, 8)
     card, zone, win, elix = model(s, g)
     loss = (
-        torch.nn.functional.cross_entropy(card, torch.zeros(8, dtype=torch.long))
+        torch.nn.functional.cross_entropy(card, torch.full((8,), WAIT_INDEX, dtype=torch.long))
         + torch.nn.functional.cross_entropy(zone.flatten(0, 1), torch.zeros(8 * 5, dtype=torch.long))
         + torch.nn.functional.binary_cross_entropy_with_logits(win, torch.ones(8, 1))
         + torch.nn.functional.mse_loss(elix, torch.full((8, 1), 0.5))
