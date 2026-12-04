@@ -10,11 +10,13 @@ Offline React + Vite dashboard. No CDN, fonts and art are bundled.
 - Proof of learning reads `ui/dashboard/proof/metrics.json` (`{loss,reward,win_rate:[[step,value]...], clips:{epoch1,final}}`) and the clips beside it.
 - Dev: `npm run dev`. Design reference and tokens: `design/`. Art credits: `design/assets/ASSETS.md`.
 
-## Run the live loop
+## Drive the dashboard
 
-From the repo root, start the stream the dashboard reads:
+The dashboard reads `ws://127.0.0.1:8765` and only shows messages that carry the `policy_to_executor_and_ui` envelope. From the repo root, start one of the two publishers that send it:
 
 ```bash
-python -m serve.orchestrator --source local_sim
-python -m serve.policy_server
+python -m serve.league_orchestrator --source local_sim --checkpoint stable_release/v4-frozen/model.pt   # league stack, simulator
+python -m serve.mock_publisher                                                                          # deterministic mock frames
 ```
+
+Dev's live loop (`python -m serve.orchestrator` and `python -m serve.policy_server`) does not feed this dashboard yet, because it sends no envelope.
