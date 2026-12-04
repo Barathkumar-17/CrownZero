@@ -49,9 +49,75 @@ def legality(frame: StateFrame) -> tuple[np.ndarray, np.ndarray]:
     return cards, zones
 
 
+class _LeagueCheckpointAdapter(torch.nn.Module):
+    """Wraps a ClashRoyaleNet checkpoint to match the 4-output policy_server contract."""
+
+    def __init__(self, net: torch.nn.Module):
+        super().__init__()
+        self.net = net
+
+    def forward(self, spatial: torch.Tensor, glob: torch.Tensor) -> dict[str, torch.Tensor]:
+        encoded = self.net.encode(spatial, glob)
+        ctx = encoded["ctx"]
+        card_logits = encoded["card_logits"]
+        bsz = spatial.shape[0]
+        per_slot_zones = torch.stack(
+            [
+                self.net.decode_zone_logits(
+                    encoded,
+                    card_choice=torch.full((bsz,), slot, dtype=torch.long, device=spatial.device),
+                )
+                for slot in range(CARD_MASK_SHAPE[0])
+            ],
+            dim=1,
+        )  # [B, 5, 96]
+        win_logit = self.net.win_head(ctx)
+        enemy_elixir = 10.0 * torch.sigmoid(self.net.enemy_elixir_head(ctx))
+        return {
+            "card_logits": card_logits,
+            "zone_logits": per_slot_zones,
+            "win_logit": win_logit,
+            "enemy_elixir": enemy_elixir,
+        }
+
+
+def _load_model(path: Path | str) -> torch.nn.Module:
+    """Load a TorchScript policy or a ClashRoyaleNet PyTorch checkpoint."""
+    try:
+        return torch.jit.load(str(path), map_location="cpu").eval()
+    except RuntimeError:
+        from ml.league_model import ClashRoyaleNet
+
+        blob = torch.load(str(path), map_location="cpu", weights_only=False)
+        if isinstance(blob, torch.nn.Module):
+            return blob.eval()
+        if not isinstance(blob, dict):
+            raise
+        state = None
+        for key in ("state_dict", "model_state_dict", "model"):
+            inner = blob.get(key)
+            if isinstance(inner, torch.nn.Module):
+                return inner.eval()
+            if isinstance(inner, dict) and inner and all(torch.is_tensor(v) for v in inner.values()):
+                state = inner
+                break
+        if state is None and blob and all(torch.is_tensor(v) for v in blob.values()):
+            state = blob
+        if state is None:
+            raise ValueError(f"{path}: unsupported checkpoint format")
+        variant = str(blob.get("variant", "final"))
+        net = ClashRoyaleNet(variant=variant)
+        try:
+            net.load_state_dict(state, strict=True)
+        except RuntimeError:
+            stripped = {k.removeprefix("module."): v for k, v in state.items()}
+            net.load_state_dict(stripped, strict=True)
+        return _LeagueCheckpointAdapter(net).eval()
+
+
 class Policy:
     def __init__(self, path: Path | str):
-        self.model = torch.jit.load(str(path), map_location="cpu").eval()
+        self.model = _load_model(path)
         n = sum(p.numel() for p in self.model.parameters())
         if n >= SCHEMA["model_constraints"]["max_parameters"]:
             raise ValueError(f"{path}: {n} parameters is over the contract's cap")

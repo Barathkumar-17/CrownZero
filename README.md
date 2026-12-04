@@ -1,8 +1,8 @@
-# clash-royale-dl-model
+# CrownZero
+
+**Team Olympus** · Clash of Commits (MLH) · PS-AI-02
 
 A compact deep learning agent, built from blank weights, that plays Clash Royale on a real Android phone in real time.
-
-Built for **Clash of Commits**, problem statement **PS-AI-02**.
 
 | | |
 |---|---|
@@ -165,7 +165,7 @@ Record a match for training (states, frames and finger taps):
 - No gameplay rules in the agent. The only hand-written logic is the legality mask in `ml/masks.py`.
 - On the phone the agent plays only Training Camp. It never enters ranked, never spends gems or gold and never changes the deck.
 
-## Team
+## Team Olympus
 
 | | Focus |
 |---|---|

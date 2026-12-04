@@ -22,11 +22,14 @@ FEET = 60                    # ponytail: badge-to-feet distance in px, one value
 
 def _errors(area, side):
     """Badge error at every top-left position in the arena; inf where the centre lacks the digit colour."""
-    # white / yellow, and the least share of it; real blue badges have .33 or more, our king's gold collar .12
-    lo, hi, least = ((201, 181, 181), (255, 255, 255), .12) if side == "enemy" else ((201, 171, 0), (255, 255, 89), .22)
+    # digit colours and the least share of each: white; on our side yellow on some cards (real badges .33 or more, our king's
+    # gold collar .12) and white on others (real .50 or more, our king's tower flashing on a hit .40 or less)
+    white, yellow = ((201, 181, 181), (255, 255, 255)), ((201, 171, 0), (255, 255, 89))
     h, w = H - 9, W - 8  # the badge without its frame
-    share = cv2.boxFilter(cv2.inRange(area, lo, hi), cv2.CV_32F, (w, h), anchor=(0, 0), borderType=cv2.BORDER_CONSTANT) / 255
-    ok = (share[4:4 + len(area) - H + 1, 4:4 + area.shape[1] - W + 1] >= least).astype(np.uint8)
+    ok = np.zeros((len(area) - H + 1, area.shape[1] - W + 1), np.uint8)
+    for (lo, hi), least in [(white, .12)] if side == "enemy" else [(yellow, .22), (white, .45)]:
+        share = cv2.boxFilter(cv2.inRange(area, lo, hi), cv2.CV_32F, (w, h), anchor=(0, 0), borderType=cv2.BORDER_CONSTANT) / 255
+        ok |= (share[4:4 + ok.shape[0], 4:4 + ok.shape[1]] >= least).astype(np.uint8)
     rgb, mask = BADGE[side]
     d = np.full(ok.shape, np.inf, np.float32)
     for x, y, w, h, _ in cv2.connectedComponentsWithStats(ok)[2][1:]:
@@ -43,7 +46,8 @@ def _bar(im, x, y, side):
     if side == "enemy":
         full, empty = (r > 170) & (g < 90) & (b < 140) | flash, (r < 170) & (g < 75) & (b < 110) & (r > g + 20)
     else:
-        full, empty = (b > 190) & (g > 140) & (r < 190) | flash, (b > r + 15) & (b > g) & (b < 150) & (g < 115) & (r < 115)
+        # blinks from blue through pale cyan to white; the empty part looks redder behind a translucent effect
+        full, empty = (b > 190) & (g > 140) | flash, (b > r - 30) & (b > g) & (b < 150) & (g < 115)
     off = ~(full | empty)
     stop = np.flatnonzero(off[:-1] & off[1:])  # one odd pixel is the blended edge of the fill
     n = stop[0] if len(stop) else len(r)
