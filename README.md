@@ -1,1 +1,1 @@
-# clash-royale-dl-model
+# clash-ai
