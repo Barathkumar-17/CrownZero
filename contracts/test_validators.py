@@ -612,6 +612,115 @@ def test_supervisor_start_twice_does_not_duplicate_children(tmp_path, monkeypatc
     assert all(p.poll() is not None for p in spawned)
 
 
+
+def test_watchdog_backoff_cap_leaves_room_within_restart_deadline():
+    from serve import watchdogs
+
+    # A restart is due at most MAX_BACKOFF_S after detection and is noticed at
+    # most one poll later, so the 2 s deadline holds even at the backoff cap.
+    assert watchdogs.MAX_BACKOFF_S + watchdogs.POLL_INTERVAL_S < watchdogs.RESTART_DEADLINE_S
+
+
+def test_supervisor_crash_loop_backs_off_but_restarts_within_deadline(tmp_path, monkeypatch):
+    from serve import watchdogs
+    from serve.watchdogs import Supervisor
+
+    spawned = []  # every Popen the supervisor creates, so cleanup cannot miss one
+    real_spawn = Supervisor._spawn
+
+    def tracking_spawn(self, child):
+        real_spawn(self, child)
+        if child.proc is not None:
+            spawned.append(child.proc)
+
+    monkeypatch.setattr(Supervisor, "_spawn", tracking_spawn)
+    crasher = [sys.executable, "-c", "raise SystemExit(3)  # wd-test-crash-loop"]
+    sup = Supervisor({"crasher": crasher}, log_dir=tmp_path)
+    child = sup.children["crasher"]
+    delays, latencies = [], []
+    want_restarts = 6  # delays 0.1, 0.2, 0.4, 0.8, then capped at 1.5 twice
+    try:
+        sup.start()
+        deadline = time.monotonic() + 15
+        while child.restarts < want_restarts:
+            assert time.monotonic() < deadline, f"only {child.restarts} restarts"
+            seen = len(child.history)
+            restarts = child.restarts
+            sup.check_once()
+            if len(child.history) > seen:  # exit detected on this poll
+                delays.append(child.restart_due - child.history[-1][0])
+            if child.restarts > restarts:
+                latencies.append(time.monotonic() - child.history[-1][0])
+            time.sleep(watchdogs.POLL_INTERVAL_S / 2)
+        assert len(latencies) == want_restarts
+        assert all(lat < watchdogs.RESTART_DEADLINE_S for lat in latencies), latencies
+        # delays are (now + d) - now on the monotonic clock, so compare with a float tolerance
+        assert all(d <= watchdogs.MAX_BACKOFF_S + 1e-6 for d in delays), delays
+        assert max(delays) == pytest.approx(watchdogs.MAX_BACKOFF_S), "crash loop never reached the backoff cap"
+        assert all(b >= a - 1e-6 for a, b in zip(delays, delays[1:])), "backoff must not shrink during a crash loop"
+        assert len(child.history) >= want_restarts
+        assert [code for _, code in child.history] == [3] * len(child.history)
+    finally:
+        sup.shutdown(grace_s=1.0)
+        for p in spawned:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=5)
+    assert all(p.poll() is not None for p in spawned)
+
+
+def test_supervisor_stable_run_resets_crash_backoff(tmp_path, monkeypatch):
+    from serve import watchdogs
+    from serve.watchdogs import Supervisor
+
+    # STABLE_RUN_S is 10 s in production; shrink it so the test does not sleep 10 s.
+    # check_once() reads the module global at call time, so the patch takes effect.
+    monkeypatch.setattr(watchdogs, "STABLE_RUN_S", 0.5)
+    spawned = []
+    real_spawn = Supervisor._spawn
+
+    def tracking_spawn(self, child):
+        real_spawn(self, child)
+        if child.proc is not None:
+            spawned.append(child.proc)
+
+    monkeypatch.setattr(Supervisor, "_spawn", tracking_spawn)
+    crasher = [sys.executable, "-c", "raise SystemExit(4)  # wd-test-stable-reset"]
+    sleeper = [sys.executable, "-c", "import time; time.sleep(60)  # wd-test-stable-reset"]
+    sup = Supervisor({"flaky": crasher}, log_dir=tmp_path)
+    child = sup.children["flaky"]
+
+    def poll_until(cond, timeout=5.0):
+        end = time.monotonic() + timeout
+        while not cond():
+            assert time.monotonic() < end
+            sup.check_once()
+            time.sleep(0.02)
+
+    try:
+        sup.start()
+        poll_until(lambda: len(child.history) == 1)
+        assert child.consecutive_crashes == 1 and child.history[0][1] == 4
+        child.argv = sleeper  # the restarted child stays up
+        poll_until(lambda: child.restarts == 1)
+        sup.check_once()
+        assert child.consecutive_crashes == 1, "reset before the child ran STABLE_RUN_S"
+        poll_until(lambda: child.consecutive_crashes == 0, timeout=watchdogs.STABLE_RUN_S + 2)
+        assert time.monotonic() - child.started_at >= watchdogs.STABLE_RUN_S
+
+        child.proc.kill()  # next crash must start the backoff from scratch
+        child.proc.wait(timeout=5)
+        poll_until(lambda: len(child.history) == 2)
+        assert child.consecutive_crashes == 1
+        assert child.restart_due - child.history[-1][0] == pytest.approx(0.1)
+    finally:
+        sup.shutdown(grace_s=1.0)
+        for p in spawned:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=5)
+    assert all(p.poll() is not None for p in spawned)
+
 @pytest.mark.parametrize("mock", [False, True])
 def test_watchdog_supervises_serve_modules_not_vision_scripts(monkeypatch, tmp_path, mock):
     from serve import watchdogs
