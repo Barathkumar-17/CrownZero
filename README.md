@@ -232,7 +232,7 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 
 - **Done:** the full loop (phone capture, state extraction, policy server, tap executor, dashboard, watchdogs), the simulator environment, the scripted opponents, the data labelling and the model.
 - **In progress:** training the policy, and reading troop types from the phone. The live state does not yet carry troop positions, so the troop channels of the grid are empty on the phone. The simulator fills them.
-- The dashboard's *Proof of Learning* panel shows real logged curves from the league stack's fast run below. Those curves come from an earlier quick test of the pipeline on the old simulator, not a trained model: each ablation logged 256 steps over 1 to 5 evaluation episodes.
+- The dashboard's *Proof of Learning* panel shows real logged curves from the league stack's fast run below. Those curves come from an earlier quick test of the pipeline on the old simulator, not a trained model: each ablation logged 256 steps with 1 to 2 evaluation episodes per point (`audit/logs/ablation_*.csv`).
 
 ## League training pipeline (Slices 0 to 6)
 
@@ -260,7 +260,7 @@ python -m serve.policy_server --model stable_release/v4-frozen/model.pt
 python -m serve.orchestrator --source local_sim
 ```
 
-`audit/BENCHMARK_REPORT.md` and `audit/logs/` hold the results of the fast run. `docs/STATUS.md` tracks each slice, `docs/STAGE_PITCH_AND_QA.md` has the stage script, and [docs/FRIEND_TRAINING_GUIDE.md](docs/FRIEND_TRAINING_GUIDE.md) covers end-to-end training from screen recordings with `scripts/train_from_recordings.py`.
+`audit/BENCHMARK_REPORT.md` and `audit/logs/` hold the results of an early fast run (2 to 6 games per row) on the old simulator with the old 888,521-parameter net, not results for the current model. `docs/STATUS.md` tracks each slice, `docs/STAGE_PITCH_AND_QA.md` has the stage script, and [docs/FRIEND_TRAINING_GUIDE.md](docs/FRIEND_TRAINING_GUIDE.md) covers end-to-end training from screen recordings with `scripts/train_from_recordings.py`.
 
 ## Quick start
 
