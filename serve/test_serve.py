@@ -1,9 +1,12 @@
 """python -m pytest serve/test_serve.py -q   (no phone needed)"""
 import asyncio
 import json
+import re
 import socket
+import subprocess
 import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -322,3 +325,67 @@ def test_timed_out_phone_read_is_never_overlapped_by_the_next_one():
     first.join(5)
     with pytest.raises(TimeoutError, match="no new phone frame"):  # lock released: reads work again
         phone.read()
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def readme_export():
+    """-> (code, path) of the README's blank-model export: python -c "...save('<path>')"."""
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    m = re.search(r"python -c \"([^\"]*?\.save\('([^']+)'\)[^\"]*)\"", readme)
+    assert m, "README.md has no python -c \"...save('<path>')\" export command"
+    return m.group(1), m.group(2)
+
+
+def test_readme_export_is_where_the_watchdog_policy_server_looks(tmp_path, monkeypatch):
+    """Follow the README: export the blank model, then start the policy server as the watchdog does."""
+    from serve import watchdogs
+
+    code, documented = readme_export()
+    paths = {(REPO_ROOT / documented).resolve(), (REPO_ROOT / "stable_release/policy.pt").resolve()}
+    for p in paths:
+        if p.exists():
+            pytest.skip(f"{p} already exists; not overwriting a real model")
+    with socket.socket() as s:
+        try:
+            s.bind(("127.0.0.1", 8766))
+        except OSError:
+            pytest.skip("port 8766 is in use; the policy server cannot bind it")
+    monkeypatch.delenv("POLICY_MODEL", raising=False)  # the server must use its own default
+
+    sup, log = None, tmp_path / "policy_server.log"
+    try:
+        r = subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, capture_output=True, text=True, timeout=300)
+        assert r.returncode == 0, r.stderr
+        assert (REPO_ROOT / documented).exists(), f"export did not write {documented}"
+
+        sup = watchdogs.Supervisor({"policy_server": watchdogs.DEFAULT_CHILDREN["policy_server"]}, log_dir=tmp_path)
+        sup.start()
+        up_at, end = None, time.monotonic() + 20  # torch import and model warm-up are slow on CI
+        while time.monotonic() < end:
+            sup.check_once()
+            text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
+            child = sup.children["policy_server"]
+            if "Traceback" in text or child.restarts or child.history:
+                break
+            if up_at is None and " -> ws://127.0.0.1:8766" in text:
+                up_at, end = time.monotonic(), min(end, time.monotonic() + 1)  # stays up a moment longer
+            time.sleep(watchdogs.POLL_INTERVAL_S)
+        status = sup.status()["policy_server"]
+        text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
+        assert "Traceback" not in text and "FileNotFoundError" not in text, text
+        assert status["restarts"] == 0 and not sup.children["policy_server"].history, text
+        assert status["alive"], text
+        assert up_at is not None, f"policy server never reported it was serving:\n{text}"
+    finally:
+        procs = []
+        if sup is not None:
+            procs = [c.proc for c in sup.children.values() if c.proc is not None]
+            sup.shutdown(grace_s=1.0)
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=5)
+        for p in paths:
+            p.unlink(missing_ok=True)
