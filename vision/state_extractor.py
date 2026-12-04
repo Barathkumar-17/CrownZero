@@ -15,7 +15,7 @@ CAL = json.loads((HERE / "calibration.json").read_text())
 SCHEMA = json.loads((HERE.parent / "contracts/state_schema.json").read_text())
 LOCKED = {c["name"]: c["id"] for c in SCHEMA["deck_config"]["cards"]}
 TOWERS = ["ally_left", "ally_right", "ally_king", "enemy_left", "enemy_right", "enemy_king"]  # global_vector 13..18
-MATCH_S, PLAY_NORM_S = 180.0, 30.0  # ASSUMPTION: schema names the *_norm fields but not their denominators
+MATCH_S, PLAY_NORM_S = 180.0, 10.0  # Barath's values, not written into state_schema.json yet; time = seconds elapsed
 TROOP_FIELDS = [f"spatial_{i}" for i in range(12)]
 
 
@@ -154,10 +154,10 @@ class Extractor:
             if k is None:
                 g[4 + i] = -1
                 unc += [f"global_{4 + i}", f"global_{8 + i}"]
-            elif k == EMPTY:
+            elif k == EMPTY or self.names[k] not in LOCKED:  # contract: id -1 -> cost 0, not playable
                 g[4 + i] = -1
             else:
-                g[4 + i], g[8 + i] = LOCKED.get(self.names[k], -1), self.costs[k] / 10
+                g[4 + i], g[8 + i] = LOCKED[self.names[k]], self.costs[k] / 10
                 mask[1 + i] = self.costs[k] <= elixir
         g[12] = LOCKED.get(self.names[nxt], -1) if nxt is not None else -1
         if nxt is None:
