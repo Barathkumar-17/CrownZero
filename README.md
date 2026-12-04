@@ -84,19 +84,19 @@ uv pip install --python .venv/bin/python -r requirements.txt --index-strategy un
 .venv/bin/python export/count_params.py       # parameter budget check: exits 1 at or above the cap
 ```
 
-Export a model with blank weights, so the loop can run before training:
+Export a model with blank weights, so the loop can run before training. The watchdog and `serve.policy_server` read `stable_release/policy.pt` by default:
 
 ```bash
 .venv/bin/python -c "import torch; from ml.model import build_model, load_config
 m = build_model(load_config(), seed=0).eval()
-torch.jit.trace(m, (torch.zeros(1, 56, 16, 12), torch.zeros(1, 20))).save('policy.pt')"
+torch.jit.trace(m, (torch.zeros(1, 56, 16, 12), torch.zeros(1, 20))).save('stable_release/policy.pt')"
 ```
 
 Run the loop against the simulator, each command in its own terminal:
 
 ```bash
 .venv/bin/python -m serve.orchestrator --source local_sim
-.venv/bin/python -m serve.policy_server --model policy.pt
+.venv/bin/python -m serve.policy_server
 cd ui/dashboard && npm install && npm run dev
 ```
 

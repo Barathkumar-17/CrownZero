@@ -16,7 +16,7 @@ From the repo root:
 
 ```bash
 python -m serve.orchestrator --source local_sim
-python -m serve.policy_server --model policy.pt
+python -m serve.policy_server
 ```
 
 `python -m contracts.validators --mock-publish` can stand in for the orchestrator, but it cannot switch source.
