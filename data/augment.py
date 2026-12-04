@@ -7,7 +7,7 @@ and action contract in ``contracts/state_schema.json``:
   and enemy left/right princess tower HP (16 <-> 17).
 - Tactical action zone ``[row, col]`` on ``[8, 12]``: flips column ``c -> 11 - c``.
 - Legal tile mask ``[8, 12]`` and heatmaps ``[8, 12]``: flipped along last axis.
-- DATA_FORMAT.md training files (``spatial``, ``global_vec``, ``zone_label``,
+- docs/DATA_FORMAT.md training files (``spatial``, ``global_vec``, ``zone_label``,
   flat ``zone_mask`` ``[96]``) get the same transforms; ``zone_label`` is left
   as stored on wait frames (``card_label == 0``), where it is ignored.
 
@@ -181,7 +181,7 @@ def mirror_zone_index_lr(zone_idx: int | np.ndarray) -> int | np.ndarray:
 
 
 def mirror_zone_label_lr(zone_label: int | np.ndarray, card_label: int | np.ndarray) -> int | np.ndarray:
-    """Mirror DATA_FORMAT.md ``zone_label`` on play frames; wait frames (``card_label == 0``) keep their stored value."""
+    """Mirror docs/DATA_FORMAT.md ``zone_label`` on play frames; wait frames (``card_label == 0``) keep their stored value."""
     if np.ndim(zone_label) == 0:
         return mirror_zone_index_lr(zone_label) if int(card_label) != 0 else zone_label
     out = np.array(zone_label, copy=True)

@@ -1,4 +1,4 @@
-"""Behavioral-cloning dataset: one .npz per match (see DATA_FORMAT.md)."""
+"""Behavioral-cloning dataset: one .npz per match (see docs/DATA_FORMAT.md)."""
 from __future__ import annotations
 
 import random

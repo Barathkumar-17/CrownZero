@@ -1,4 +1,4 @@
-"""Mirror augmentation on the trainer's DATA_FORMAT.md arrays (spatial, global_vec, zone_label, zone_mask)."""
+"""Mirror augmentation on the trainer's docs/DATA_FORMAT.md arrays (spatial, global_vec, zone_label, zone_mask)."""
 
 from __future__ import annotations
 
