@@ -271,6 +271,32 @@ def test_capture_restarts_when_the_link_goes_silent(monkeypatch):
     assert fresh == 3 and len(started) >= 3
 
 
+def test_capture_worker_survives_a_crash_and_get_fails_loudly_if_it_dies(monkeypatch, capsys):
+    from vision import phone_capture as pc
+    monkeypatch.setattr(pc, "RESTART_S", .05, raising=False)
+    monkeypatch.setattr(pc, "W", 32)
+    monkeypatch.setattr(pc, "H", 32)
+    real, calls = pc.subprocess.Popen, []
+
+    def popen(cmd, **kw):
+        if cmd[0] == "adb":
+            calls.append(1)
+            if len(calls) == 1:
+                raise FileNotFoundError("adb")  # first start crashes the worker
+            return real([sys.executable, "-c", "import time; time.sleep(30)"], **kw)
+        return real([sys.executable, "-c", "import os, time; os.write(1, os.urandom(3072)); time.sleep(30)"], **kw)
+    monkeypatch.setattr(pc.subprocess, "Popen", popen)
+    cap, end = pc.PhoneCapture(), time.time() + 20
+    while cap.get(.1)[2] and time.time() < end:
+        pass
+    assert len(calls) >= 2 and cap.errors == 1 and "crashed, restarting" in capsys.readouterr().out
+    cap.close()
+    dead = pc.PhoneCapture.__new__(pc.PhoneCapture)  # a worker thread that is gone must not look like a quiet screen
+    vars(dead).update(_thread=SimpleNamespace(is_alive=lambda: False), _stop=False, last_error="boom")
+    with pytest.raises(RuntimeError, match="not running"):
+        dead.get()
+
+
 def test_timed_out_phone_read_is_never_overlapped_by_the_next_one():
     """A read FrameFallback gave up on is still running in its thread; the next tick must not start a second one."""
     import threading
