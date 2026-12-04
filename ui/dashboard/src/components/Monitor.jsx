@@ -27,16 +27,16 @@ export function WinProbCard({ hist }) {
   const v = last(hist.win)
   const pct = v == null ? null : Math.round(clamp(v, 0, 1) * 100)
   return (
-    <Card title="Win probability" aside="last 30 s" className="card--wide">
+    <Card title="Win probability" aside="last 30 s" className="card--wide winprob-card">
       <div className="big"><span key={pct}>{pct ?? '–'}</span><small>%</small><Delta data={hist.win} scale={100} unit=" pt" /></div>
-      <Chart series={[{ data: hist.win.map((x) => x * 100) }]} lo={0} hi={100} ticks={[100, 50, 0]} fmt={(x) => `${Math.round(x)}%`} h={168} />
+      <Chart series={[{ data: hist.win.map((x) => x * 100) }]} lo={0} hi={100} ticks={[100, 50, 0]} fmt={(x) => `${Math.round(x)}%`} h={168} smooth={2} />
     </Card>
   )
 }
 
 export function ElixirCard({ hist }) {
   return (
-    <Card title="Elixir" aside="you vs enemy estimate">
+    <Card title="Elixir" aside="you vs enemy estimate" className="elixir-card">
       <div className="big"><span>{last(hist.mine) == null ? '–' : last(hist.mine).toFixed(1)}</span><small>you</small></div>
       <Chart series={[{ data: hist.enemy, tone: 'soft' }, { data: hist.mine }]} lo={0} hi={10} ticks={[10, 5, 0]} fmt={(x) => x.toFixed(0)} h={168} legend={[['You', 'main'], ['Enemy', 'soft']]} />
     </Card>
@@ -62,12 +62,21 @@ export function EnemyElixirTile({ hist }) {
   )
 }
 
+// Decision latency tuner, 2026-12-04: bar history of the last 53 decisions, 74px tall,
+// 4px rounded tops; bars over the 137 ms per-frame budget turn coral.
+const LAT_BARS = 53, LAT_BUDGET = 137
 export function LatencyTile({ lat }) {
   const v = last(lat)
-  const hi = niceMax(Math.max(...lat, 1), 1)
+  const bars = lat.slice(-LAT_BARS)
+  const hi = niceMax(Math.max(...bars, 1), 1)
+  const state = v == null ? null : v <= LAT_BUDGET * 0.6 ? ['Fast', 'ok'] : v <= LAT_BUDGET ? ['Near budget', 'warn'] : ['Over budget', 'over']
   return (
-    <Tile title="Inference" aside={lat.length ? `p95 ${pctl(lat, 0.95).toFixed(1)} ms` : null} value={v == null ? '–' : v.toFixed(1)} unit="ms" delta={<Delta data={lat} digits={1} />}>
-      <Chart series={[{ data: lat }]} lo={0} hi={hi} ticks={[]} h={56} xlabels={false} fmt={(x) => `${x.toFixed(1)} ms`} />
+    <Tile title="Inference" aside={lat.length ? `p95 ${pctl(lat, 0.95).toFixed(1)} ms` : null} value={v == null ? '–' : v.toFixed(1)} unit="ms"
+      delta={<><Delta data={lat} digits={1} />{state && <span className={`lat-state lat-state--${state[1]}`}>{state[0]}</span>}</>}>
+      <div className="lat-bars" role="img" aria-label={`Last ${bars.length} decision latencies`}>
+        {Array.from({ length: LAT_BARS }, (_, i) => { const x = bars[i - (LAT_BARS - bars.length)]; return <i key={i} data-over={x > LAT_BUDGET} style={{ height: x == null ? 0 : `${Math.max(6, (x / hi) * 100)}%` }} /> })}
+      </div>
+      <span className="lat-budget">Budget {LAT_BUDGET} ms per frame</span>
     </Tile>
   )
 }
@@ -75,7 +84,7 @@ export function LatencyTile({ lat }) {
 export function Top3Card({ plays }) {
   const rows = (plays || []).slice(0, 3)
   return (
-    <Card title="Top-3 considered plays" aside={rows.length ? 'this decision' : null}>
+    <Card title="Top-3 considered plays" aside={rows.length ? 'this decision' : null} className="top3-card">
       <div className="list">
         {(rows.length ? rows : [null, null, null]).map((p, i) => {
           const c = p ? cardByName(p.card) : null
@@ -93,13 +102,16 @@ export function Top3Card({ plays }) {
   )
 }
 
+// Recent plays tuner, 2026-12-04: last 4 shown, older rows fade by up to 10%.
+const RECENT_N = 4, RECENT_FADE = 0.1
 export function RecentCard({ log }) {
+  const rows = log.slice(0, RECENT_N)
   return (
-    <Card title="Recent plays" aside={log.length ? `last ${Math.min(log.length, 5)}` : null}>
+    <Card title="Recent plays" aside={log.length ? `last ${rows.length}` : null} className="recent-card">
       <div className="rows">
         {log.length === 0 && <div className="empty">No plays yet</div>}
-        {log.slice(0, 5).map((p) => (
-          <div key={p.t} className="rowx">
+        {rows.map((p, i) => (
+          <div key={p.t} className="rowx" style={{ opacity: 1 - RECENT_FADE * (rows.length > 1 ? i / (rows.length - 1) : 0) }}>
             <b>{p.card || `Slot ${p.slot}`}</b>
             <span>{p.zone ? `zone ${p.zone[0]}, ${p.zone[1]}` : ''}</span>
             <em>{mmss(p.t)}</em>
@@ -113,13 +125,13 @@ export function RecentCard({ log }) {
 const TOWER_ROWS = [['aK', 'Your king'], ['aL', 'Your left'], ['aR', 'Your right'], ['eK', 'Enemy king'], ['eL', 'Enemy left'], ['eR', 'Enemy right']]
 export function TowersCard({ towers }) {
   return (
-    <Card title="Tower health" aside="from board state" className="card--wide">
+    <Card title="Tower health" aside="from board state" className="card--wide towers-card">
       <div className="tiles">
         {TOWER_ROWS.map(([k, label]) => {
           const v = towers?.[k]
           const pc = v == null ? null : Math.round(clamp(v, 0, 1) * 100)
           return (
-            <div key={k} className="mini">
+            <div key={k} className="mini" data-side={k[0] === 'a' ? 'ally' : 'enemy'}>
               <span>{label}</span>
               <b>{pc == null ? '–' : pc}<small>%</small></b>
               <i style={{ '--p': pc ?? 0 }} />

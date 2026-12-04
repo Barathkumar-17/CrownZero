@@ -33,13 +33,18 @@ export default function Hand({ vision, policy }) {
   const next = g ? DECK[g[12]] || null : null
   const pick = policy ? policy.action_card_slot - 1 : -1
   const state = (card, i) => (!card ? 'idle' : elixir != null && card.cost > elixir ? 'locked' : i === pick ? 'pick' : 'idle')
+  // Fanned row under the board (Board tuner: card width 103, fan 8°): slot i is
+  // rotated by (i - 1.5) steps and dropped by its distance from the centre.
   return (
     <div className="rail">
-      <div className="cr-hand">{hand.map((c, i) => <Card key={i} card={c} state={state(c, i)} />)}</div>
-      <div className="cr-dock">
-        <div className="cr-next"><Card card={next} state="next" /></div>
-        <Elixir value={elixir} />
+      <div className="cr-hand">
+        {hand.map((c, i) => (
+          <div key={i} className="cr-fan" style={{ '--o': i - 1.5, '--a': Math.abs(i - 1.5) }}><Card card={c} state={state(c, i)} /></div>
+        ))}
+        <span className="cr-hand__rule" aria-hidden="true" />
+        <div className="cr-next"><span>Next</span><Card card={next} state="next" /></div>
       </div>
+      <Elixir value={elixir} />
     </div>
   )
 }

@@ -11,7 +11,11 @@ const XLAB = ['−30 s', '−24 s', '−18 s', '−12 s', '−6 s', 'now']
 
 export function niceMax(v, step = 0.5) { return Math.max(step, Math.ceil((v * 1.15) / step) * step) }
 
-export default function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.toFixed(1), h = 120, legend, xlabels = true }) {
+// smooth = passes of a 3-point moving average applied to the drawn line only (hover still reads raw values).
+const smoothen = (d, n) => { let a = d; for (let p = 0; p < n; p++) a = a.map((v, i) => (a[Math.max(0, i - 1)] + v + a[Math.min(a.length - 1, i + 1)]) / 3); return a }
+
+export default function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.toFixed(1), h = 120, legend, xlabels = true, smooth = 0 }) {
+  if (smooth) series = series.map((s) => ({ ...s, raw: s.data, data: smoothen(s.data, smooth) }))
   const ref = useRef(null)
   const [hover, setHover] = useState(null)
   const span = hi - lo || 1
@@ -28,8 +32,9 @@ export default function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.to
     const r = ref.current.getBoundingClientRect()
     setHover(Math.max(0, Math.min(WINDOW - 1, Math.round(((e.clientX - r.left) / r.width) * (WINDOW - 1)))))
   }
-  const val = (s, idx) => { const k = idx - (WINDOW - s.data.length); return k >= 0 ? s.data[k] : null }
-  const hv = hover == null ? null : series.map((s) => val(s, hover))
+  const val = (s, idx, key = 'data') => { const k = idx - (WINDOW - s.data.length); return k >= 0 ? (s[key] || s.data)[k] : null }
+  const hv = hover == null ? null : series.map((s) => val(s, hover))       // dot sits on the drawn line
+  const hraw = hover == null ? null : series.map((s) => val(s, hover, 'raw')) // tooltip shows the real value
   const live = hv && hv.some((v) => v != null)
   const secAgo = hover == null ? 0 : (WINDOW - 1 - hover) * TICK_S
   const hx = hover == null ? 0 : (hover / (WINDOW - 1)) * 100
@@ -50,7 +55,7 @@ export default function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.to
               <div className="chart__cursor" style={{ left: `${hx}%` }} />
               {hv.map((v, i) => v != null && <div key={i} className="chart__dot" style={{ left: `${hx}%`, top: `${Yf(v) * 100}%` }} />)}
               <div className="chart__tip" style={{ left: `${hx}%`, transform: `translateX(${hover > WINDOW * 0.68 ? 'calc(-100% - 10px)' : '10px'})` }}>
-                {hv.map((v, i) => v != null && <b key={i}>{fmt(v)}</b>)}
+                {hraw.map((v, i) => v != null && <b key={i}>{fmt(v)}</b>)}
                 <i>{secAgo === 0 ? 'now' : `−${secAgo.toFixed(1)} s`}</i>
               </div>
             </>
