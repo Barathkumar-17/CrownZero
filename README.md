@@ -71,7 +71,32 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 
 - **Done:** the full loop (phone capture, state extraction, policy server, tap executor, dashboard, watchdogs), the simulator environment, the scripted opponents, the data labelling and the model.
 - **In progress:** training the policy, and reading troop types from the phone. The live state does not yet carry troop positions, so the troop channels of the grid are empty on the phone. The simulator fills them.
-- The dashboard's *Proof of Learning* panel shows sample data, labelled as such, until training produces real curves.
+- The dashboard's *Proof of Learning* panel shows real logged curves from the league stack's fast run below. That run is a quick test of the pipeline, not a trained model: each ablation logged 256 steps (the configs set `total_steps: 500000`), over 1 to 5 evaluation episodes.
+
+## League training pipeline (Slices 0 to 6)
+
+A second, self-contained training stack trains `ClashRoyaleNet` (ResNet CNN + residual GRU + FiLM card-conditioned zone head, 888,521 parameters) with behavioural cloning and then curriculum PPO with league self-play. It lives next to the live loop under its own module names, so the two stacks do not clash. It uses its own copy of the schema, v1.0.0 (`stable_release/v4-frozen/state_schema.json`); the live loop uses `contracts/state_schema.json` v1.1.0.
+
+| Module | Contents |
+|---|---|
+| `ml/league_model.py` | `ClashRoyaleNet` and its three ablation variants (`sparse_mlp`, `spatial_cnn`, `final`) |
+| `ml/train_bc.py`, `ml/train_ppo_league.py`, `ml/finetune_live.py` | BC warm-start, 3-stage curriculum PPO + league, sim-to-real calibration |
+| `ml/configs/` | BC, reward sweep and the four tracked ablation configs |
+| `sim/league_env.py` | `ClashRoyaleEnv` / `VectorizedClashEnv`, a pure-Python 2 Hz simulator |
+| `sim/league_opponents.py`, `sim/league_domain_rand.py` | Its scripted opponents and domain randomisation |
+| `serve/league_policy_server.py`, `serve/league_orchestrator.py`, `serve/league_watchdogs.py`, `serve/mock_publisher.py` | A serving loop for `ClashRoyaleNet` checkpoints |
+| `contracts/frame_validators.py` | The `Validators` class this stack checks messages with |
+| `data/augment.py` | 2× left-right mirror augmentation and `class_weights.json` |
+| `scripts/` | `run_all_ablations.py`, `freeze_release.py`, `stress_test_10_matches.py` |
+| `stable_release/v4-frozen/` | Checkpoint from the fast run, with its config, schema and SHA-256 manifest. A quick test run (256 logged steps per ablation), not a trained policy |
+
+```bash
+python scripts/run_all_ablations.py --fast --force-freeze     # ~2 min CPU: baselines, BC, 4 ablations, dashboard export, freeze, audit
+python scripts/stress_test_10_matches.py --checkpoint stable_release/v4-frozen/model.pt --matches 10
+python -m serve.league_orchestrator --source local_sim --checkpoint stable_release/v4-frozen/model.pt
+```
+
+`audit/BENCHMARK_REPORT.md` and `audit/logs/` hold the results of the fast run. `STATUS.md` tracks each slice, and `docs/STAGE_PITCH_AND_QA.md` has the stage script.
 
 ## Quick start
 

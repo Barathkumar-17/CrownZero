@@ -10,7 +10,11 @@ from pathlib import Path
 import gymnasium as gym
 import numpy as np
 
-from contracts.validators import check_card_mask_consistency, expected_card_mask
+from contracts.validators import (
+    TILE_MASK_SHAPE,
+    check_card_mask_consistency,
+    expected_card_mask,
+)
 from sim.domain_rand import DomainRandomizationWrapper
 from sim.scripted_opponents import (
     BridgeSpamBot,
@@ -102,10 +106,16 @@ class FakeClashEnv(gym.Env):
         return self._obs(), 0.0, done, False, {}
 
 
+def zone_in_validator_range(zone) -> bool:
+    """Same bounds as validate_action_message: zone[0] in 0..7, zone[1] in 0..11."""
+    row, col = zone
+    return row in range(TILE_MASK_SHAPE[0]) and col in range(TILE_MASK_SHAPE[1])
+
+
 def action_is_legal(obs, action) -> bool:
     slot = action["action_card_slot"]
-    y, x = action["action_zone_xy"]
-    if slot not in range(5) or x not in range(12) or y not in range(8):
+    row, col = action["action_zone_xy"]
+    if slot not in range(5) or not zone_in_validator_range(action["action_zone_xy"]):
         return False
     if slot == 0:
         return True
@@ -118,7 +128,7 @@ def action_is_legal(obs, action) -> bool:
         return False
     if card_id not in SPELL_IDS:
         mask = obs["spatial_grid"][13]
-        if not (mask[2 * y, x] > 0.0 and mask[2 * y + 1, x] > 0.0):
+        if not (mask[2 * row, col] > 0.0 and mask[2 * row + 1, col] > 0.0):
             return False
     return True
 
@@ -152,6 +162,23 @@ class OpponentTests(unittest.TestCase):
                 self.assertEqual(action["action_zone_xy"], [7, 0])
             self.assertNotIn(slot, (2, 4))
         self.assertEqual(seen, {0, 1, 3})
+
+    def test_spell_zones_cover_every_row_and_column(self):
+        # Fireball is legal on every tactical tile.
+        obs = make_obs(4.0, [(6, 4), None, None, None])
+        rows = set()
+        cols = set()
+        bot = RandomBot(0)
+        for _ in range(600):
+            action = bot.act(obs)
+            zone = action["action_zone_xy"]
+            self.assertTrue(zone_in_validator_range(zone), zone)
+            self.assertTrue(action_is_legal(obs, action), action)
+            if action["action_card_slot"] != 0:
+                rows.add(zone[0])
+                cols.add(zone[1])
+        self.assertEqual(rows, set(range(TILE_MASK_SHAPE[0])))
+        self.assertEqual(cols, set(range(TILE_MASK_SHAPE[1])))
 
     def test_passive_bot(self):
         quiet = make_obs(5.0, [(0, 3), (2, 5), (3, 4), (7, 3)])
@@ -535,9 +562,7 @@ class DomainRandTests(unittest.TestCase):
             self.assertEqual(guard, 8)
             for received in env.env.received:
                 self.assertIn(received["action_card_slot"], range(5))
-                y, x = received["action_zone_xy"]
-                self.assertIn(x, range(12))
-                self.assertIn(y, range(8))
+                self.assertTrue(zone_in_validator_range(received["action_zone_xy"]), received)
         self.assertEqual(steps, 400)
         print(f"50-episode rollout: episodes=50 steps={steps} crashes=0", flush=True)
 
