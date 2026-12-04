@@ -21,9 +21,9 @@ Per match:
 - A kept frame whose label is illegal (card_mask false for the slot, or a troop on a tile
   zone_mask forbids) is dropped with a warning on stderr, not raised: on real recordings this
   comes from misread elixir or hand ids, and one bad frame should not discard the match.
-- win_label: result.json {"win": true|false} in the match folder when present. Otherwise from
-  the last frame's tower HP (global_vector 13..18): more enemy towers at 0 than ally towers ->
-  1.0, fewer -> 0.0, equal -> 0.5 (unknown, e.g. a draw or a recording cut before the end).
+- win_label: result.json {"win": true|false} in the match folder (authoritative). Without it
+  0.5 (unknown) with one stderr warning per match. It is not inferred from tower HP: recordings
+  can stop mid-match and vision never reads king tower HP as 0.
 - enemy_elixir: 0.5 on every frame. PLACEHOLDER: enemy elixir is not visible on the phone, so
   there is no label; the real-data trainer config must give this head weight 0.
 - match_id: 0-d string array "<source>_<match>", also the file name (<out>/<source>_<match>.npz).
@@ -61,7 +61,6 @@ FRAME_STACK: int = SCHEMA["frame_stack"]
 NUM_ZONES = TILE_MASK_SHAPE[0] * TILE_MASK_SHAPE[1]
 STATE_ARRAYS = ("spatial_grid", "global_vector", "legal_card_mask", "legal_tile_mask", "timestamps")
 ENEMY_ELIXIR_PLACEHOLDER = 0.5  # not observable on the phone; weight 0 in the real-data config
-G_ALLY_TOWERS, G_ENEMY_TOWERS = slice(13, 16), slice(16, 19)
 RECORD_CMD = "python vision/state_extractor.py live OUT_DIR"
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 STATES_HELP = ("states.npz (written by `python vision/state_extractor.py live|replay`: "
@@ -169,8 +168,8 @@ def stack_frames(frames: Sequence[StateFrame]) -> np.ndarray:
     return grids[idx].reshape(T, FRAME_STACK * grids.shape[1], *grids.shape[2:])
 
 
-def win_label(frames: Sequence[StateFrame], folder: Path) -> float:
-    """result.json {"win": bool} if present, else towers down on the last frame (see module doc)."""
+def win_label(folder: Path) -> float:
+    """result.json {"win": bool} -> 1.0 / 0.0; without result.json 0.5 (unknown) and a warning."""
     result = folder / "result.json"
     if result.is_file():
         try:
@@ -180,9 +179,8 @@ def win_label(frames: Sequence[StateFrame], folder: Path) -> float:
         if not isinstance(win, bool):
             raise ValueError(f'{result}: expected {{"win": true|false}}, got win={win!r}')
         return float(win)
-    g = frames[-1].global_vector
-    ally_down, enemy_down = int((g[G_ALLY_TOWERS] <= 0).sum()), int((g[G_ENEMY_TOWERS] <= 0).sum())
-    return 1.0 if enemy_down > ally_down else 0.0 if enemy_down < ally_down else 0.5
+    _warn(f"{folder}: no result.json, win_label 0.5 (unknown); add {{\"win\": true|false}} to label it")
+    return 0.5
 
 
 def legal_labels(card: np.ndarray, zone: np.ndarray, card_mask: np.ndarray, zone_mask: np.ndarray,
@@ -235,7 +233,7 @@ def build_match(source: str, match: str, folder: Path, out_dir: Path, arena=None
         out,
         spatial=spatial[keep], global_vec=global_vec[keep], card_label=card[keep], zone_label=zone[keep],
         card_mask=card_mask[keep], zone_mask=zone_mask[keep],
-        win_label=np.full(n, win_label(frames, folder), dtype=np.float32),
+        win_label=np.full(n, win_label(folder), dtype=np.float32),
         enemy_elixir=np.full(n, ENEMY_ELIXIR_PLACEHOLDER, dtype=np.float32),
         match_id=np.array(match_id),
     )

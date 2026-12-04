@@ -245,21 +245,26 @@ def test_nothing_kept_raises(dirs, monkeypatch):
         rm.build_processed(human, yt, out)
 
 
-@pytest.mark.parametrize("result,ally,enemy,expected", [
-    (True, [], [], 1.0), (False, [], [], 0.0),
-    (None, [], [16], 1.0), (None, [13, 14], [18], 0.0), (None, [13], [17], 0.5), (None, [], [], 0.5),
-])
-def test_win_label(dirs, result, ally, enemy, expected):
+@pytest.mark.parametrize("result,expected", [(True, 1.0), (False, 0.0), (None, 0.5)])
+def test_win_label(dirs, capsys, result, expected):
     human, yt, out = dirs
     d = write_fake_human_match(human / "m", T=6)
-    g = states(d)["global_vector"].copy()
-    if result is None:
-        g[-1, ally + enemy] = 0.0  # tower hp fields: ally 13..15, enemy 16..18
-        rewrite_states(d, global_vector=g)
-    else:  # result.json wins over the tower count
+    if result is not None:
         (d / "result.json").write_text(json.dumps({"win": result}))
     a = load(rm.build_processed(human, yt, out)[0])
     assert (a["win_label"] == expected).all()
+    assert ("no result.json" in capsys.readouterr().err) == (result is None)
+
+
+def test_win_label_ignores_towers(dirs):
+    human, yt, out = dirs
+    d = write_fake_human_match(human / "m", T=6)
+    g = states(d)["global_vector"].copy()
+    g[-1, 16:19] = 0.0  # all enemy towers read as 0: still unknown without result.json
+    rewrite_states(d, global_vector=g)
+    assert (load(rm.build_processed(human, yt, out)[0])["win_label"] == 0.5).all()
+    (d / "result.json").write_text('{"win": false}')  # result.json is authoritative
+    assert (load(rm.build_processed(human, yt, out)[0])["win_label"] == 0.0).all()
 
 
 def test_bad_result_json(dirs):
