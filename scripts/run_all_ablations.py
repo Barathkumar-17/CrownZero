@@ -5,7 +5,7 @@ Pipeline stages:
      sim.league_env.ClashRoyaleEnv and write audit/logs/random.csv and
      audit/logs/scripted.csv.
   2. Roll out synthetic teacher episodes, run data.augment for 2x left-right
-     mirroring + class_weights.json, and run ml/train_bc.py warm-start.
+     mirroring + class_weights.json, and run ml/train_bc_league.py warm-start.
   3. Run all 4 ablation configs via ml/train_ppo_league.py (Ablation 1 Sparse MLP,
      Ablation 2 Masked CNN, Ablation 3 Domain Rand, Ablation 4 League Final)
      plus Final Checkpoint evaluation, writing W&B-format CSVs to audit/logs/.
@@ -411,7 +411,7 @@ def run_bc_warmstart(
     budget: RunBudget,
     seed: int,
 ) -> Path:
-    """Invoke ml/train_bc.py on the 2x augmented dataset and return best_bc.pt."""
+    """Invoke ml/train_bc_league.py on the 2x augmented dataset and return best_bc.pt."""
     out_dir.mkdir(parents=True, exist_ok=True)
     bc_cfg = repo_root / "ml" / "configs" / "ablation_bc_default.yaml"
     if not bc_cfg.is_file():
@@ -419,7 +419,7 @@ def run_bc_warmstart(
 
     cmd = [
         sys.executable,
-        str(repo_root / "ml" / "train_bc.py"),
+        str(repo_root / "ml" / "train_bc_league.py"),
         "--config",
         str(bc_cfg),
         "--data",
@@ -441,7 +441,7 @@ def run_bc_warmstart(
 
     proc = subprocess.run(cmd, cwd=repo_root, check=False)
     if proc.returncode != 0:
-        raise RuntimeError(f"ml/train_bc.py failed with exit code {proc.returncode}")
+        raise RuntimeError(f"ml/train_bc_league.py failed with exit code {proc.returncode}")
 
     best_ckpt = out_dir / "best_bc.pt"
     latest_ckpt = out_dir / "latest_bc.pt"
@@ -449,7 +449,7 @@ def run_bc_warmstart(
         return best_ckpt
     if latest_ckpt.is_file():
         return latest_ckpt
-    raise FileNotFoundError(f"ml/train_bc.py produced no .pt checkpoint in {out_dir}")
+    raise FileNotFoundError(f"ml/train_bc_league.py produced no .pt checkpoint in {out_dir}")
 
 
 def _prepare_ablation_config(
@@ -747,7 +747,7 @@ def main(argv: list[str] | None = None) -> int:
         flush=True,
     )
 
-    # Stage 2: Synthetic teacher dataset + data.augment (2x mirror + class_weights.json) + ml/train_bc.py
+    # Stage 2: Synthetic teacher dataset + data.augment (2x mirror + class_weights.json) + ml/train_bc_league.py
     print("[ablations] stage 2/5: generating teacher dataset, 2x mirroring, and BC warm-start...", flush=True)
     raw_npz = work_dir / "data" / "teacher_raw.npz"
     aug_npz = work_dir / "data" / "teacher_aug_2x.npz"
