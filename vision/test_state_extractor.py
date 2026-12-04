@@ -172,6 +172,11 @@ def test_king_is_never_read_as_destroyed(monkeypatch):
     assert tower_hp(monkeypatch, "ally_king", [("crown", .6)] + [(None, 0)] * 4)[-1] == (.6, True)
 
 
+def test_destroyed_tower_stays_destroyed(monkeypatch):
+    seen = tower_hp(monkeypatch, "enemy_left", [("crown", .3)] + [(None, 0)] * 3 + [("crown", .4), ("crown", None), (None, 0)])
+    assert [hp for hp, _ in seen] == [.3, .3, .3, 0, 0, 0, 0] and not any(f for _, f in seen[3:])
+
+
 def test_executor_taps():
     assert taps(0, 0, 0, 1080, 2408) == [] and taps(1, 0, 0, 1080, 2408)[0] != taps(4, 0, 0, 1080, 2408)[0]
     assert taps(1, 0, 0, 1080, 2408)[1][1] < taps(1, 7, 0, 1080, 2408)[1][1]  # first index is the row
