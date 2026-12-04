@@ -44,6 +44,11 @@ BRIDGE_HALF_WIDTH = 0.85
 
 # Match timing at 2 Hz (dt = 0.5 s per tick).
 DT = 0.5
+# Internal physics sub-stepping: cooldowns/movement resolve on a 0.125 s grid so attack
+# speeds such as 0.8 s (towers), 0.9 s (Archers) and 1.2 s (Knight) do not collapse onto
+# multiples of the 0.5 s decision tick.
+SUBSTEPS = 4
+SUB_DT = DT / SUBSTEPS
 REGULATION_TICKS = 360  # 3 minutes
 DOUBLE_ELIXIR_TICK = 240  # final 60s of regulation + overtime
 OVERTIME_TICKS = 120  # +60s sudden-death overtime
@@ -262,6 +267,14 @@ DEFAULT_REWARD_CONFIG: dict[str, float] = {
     "time_penalty": 0.0,
 }
 
+# Potential-based reward shaping (Ng, Harada & Russell, ICML 1999):
+#   F(s, s') = gamma * Phi(s') - Phi(s),  Phi(terminal) = 0.
+PBRS_CROWN_WEIGHT = 0.25
+PBRS_TOWER_WEIGHT = 0.15
+PBRS_ELIXIR_WEIGHT = 0.05
+FIREBALL_KNOCKBACK = 1.0  # tiles
+KNOCKBACK_HP_LIMIT = 3000.0  # heavier troops (Giant) are immune
+
 
 class _Tower:
     __slots__ = (
@@ -331,6 +344,7 @@ class _Unit:
         "elixir_value",
         "deploy_ticks",
         "attack_cd",
+        "target_uid",
     )
 
     def __init__(self, uid: int, side: int, spec: CardSpec, y: float, x: float) -> None:
@@ -344,6 +358,7 @@ class _Unit:
         self.elixir_value = float(spec.cost) / float(spec.spawn_count)
         self.deploy_ticks = spec.deploy_ticks
         self.attack_cd = 0.0
+        self.target_uid = 0  # sticky aggro lock (0 = none; uids start at 1)
 
 
 class _Spell:
@@ -396,8 +411,13 @@ class ClashRoyaleEnv(gym.Env):
         opponent: Any = None,
         reward_config: dict[str, float] | None = None,
         seed: int | None = None,
+        use_pbrs: bool = True,
+        pbrs_gamma: float = 0.995,
     ) -> None:
         super().__init__()
+        self.use_pbrs = bool(use_pbrs)
+        self.pbrs_gamma = float(pbrs_gamma)
+        self._phi_prev: float = 0.0
         self._opponent = PassiveBot() if opponent is None else opponent
         self.reward_config = dict(DEFAULT_REWARD_CONFIG)
         if reward_config:
@@ -475,6 +495,7 @@ class ClashRoyaleEnv(gym.Env):
         )
         self._units = []
         self._spells = []
+        self._phi_prev = self._potential()
 
         obs = self._build_obs(side=0, copy=True)
         info = self._build_info(illegal_action=False)
@@ -505,7 +526,7 @@ class ClashRoyaleEnv(gym.Env):
         ally_played, ally_illegal = self._apply_action(0, action)
         enemy_played, _ = self._apply_action(1, enemy_action)
 
-        # Advance 0.5s physics tick.
+        # Advance 0.5s decision tick (4 x 0.125s physics sub-steps).
         killed_enemy_elixir, killed_ally_elixir = self._simulate_tick()
 
         # Advance match clock and regenerate elixir.
@@ -573,9 +594,30 @@ class ClashRoyaleEnv(gym.Env):
             elif ally_crowns < enemy_crowns:
                 reward -= cfg["win_reward"]
 
+        # Potential-based shaping F = gamma * Phi(s') - Phi(s), with Phi(terminal) = 0.
+        shaping = 0.0
+        if self.use_pbrs:
+            phi_next = 0.0 if terminated else self._potential()
+            shaping = self.pbrs_gamma * phi_next - self._phi_prev
+            self._phi_prev = phi_next
+            reward += shaping
+
         obs = self._build_obs(side=0, copy=True)
         info = self._build_info(illegal_action=ally_illegal)
+        info["pbrs_shaping"] = float(shaping)
         return obs, float(reward), terminated, truncated, info
+
+    def _potential(self) -> float:
+        """Phi(s) = 0.25 dC + 0.15 (sum own tower hp - sum opp tower hp) + 0.05 (e_ally - e_enemy) / 10."""
+        ally, enemy = self._players
+        crown_diff = self._crowns_for(0) - self._crowns_for(1)
+        own_hp = sum(t.hp_norm for t in ally.towers)
+        opp_hp = sum(t.hp_norm for t in enemy.towers)
+        return (
+            PBRS_CROWN_WEIGHT * float(crown_diff)
+            + PBRS_TOWER_WEIGHT * (own_hp - opp_hp)
+            + PBRS_ELIXIR_WEIGHT * (ally.elixir - enemy.elixir) / ELIXIR_MAX
+        )
 
     def _query_opponent(self) -> dict[str, Any]:
         opp = self._opponent
@@ -649,24 +691,24 @@ class ClashRoyaleEnv(gym.Env):
         return True, False
 
     def _simulate_tick(self) -> tuple[float, float]:
-        """Run one 0.5s physics step. Returns (killed_enemy_elixir, killed_ally_elixir)."""
+        """Run one 0.5s decision tick as 4 x 0.125s physics sub-steps.
+
+        Returns (killed_enemy_elixir, killed_ally_elixir). Spell elixir is booked as spent
+        by the caster, so a missed spell is never free in the elixir-trade accounting.
+        """
         players = self._players
         units = self._units
         spells = self._spells
 
-        # 1. Tick deploy timers and cooldowns.
+        # 1. Tick deploy timers once per decision tick.
         for u in units:
             if u.deploy_ticks > 0:
                 u.deploy_ticks -= 1
-            if u.attack_cd > 0.0:
-                u.attack_cd = max(0.0, u.attack_cd - DT)
 
-        for p in players:
-            for t in p.towers:
-                if t.attack_cd > 0.0:
-                    t.attack_cd = max(0.0, t.attack_cd - DT)
+        spell_ally_cost = 0.0
+        spell_enemy_cost = 0.0
 
-        # 2. Advance and detonate spell projectiles.
+        # 2. Advance and detonate spell projectiles (deploying units are untargetable).
         if spells:
             remaining_spells: list[_Spell] = []
             for sp in spells:
@@ -674,15 +716,22 @@ class ClashRoyaleEnv(gym.Env):
                 if sp.ticks_remaining > 0:
                     remaining_spells.append(sp)
                     continue
+                if sp.side == 0:
+                    spell_ally_cost += float(sp.spec.cost)
+                else:
+                    spell_enemy_cost += float(sp.spec.cost)
                 enemy_side = 1 - sp.side
                 r_sq = sp.spec.spell_radius * sp.spec.spell_radius
                 dmg = sp.spec.damage
+                knock = sp.spec.name == "fireball"
                 for u in units:
-                    if u.side == enemy_side and u.hp > 0.0:
+                    if u.side == enemy_side and u.hp > 0.0 and u.deploy_ticks <= 0:
                         dy = u.y - sp.y
                         dx = u.x - sp.x
                         if dy * dy + dx * dx <= r_sq:
                             u.hp -= dmg
+                            if knock and u.hp > 0.0:
+                                self._knockback_unit(u, sp.y, sp.x, FIREBALL_KNOCKBACK)
                 t_dmg = sp.spec.spell_tower_damage
                 for t in players[enemy_side].towers:
                     if t.alive:
@@ -693,96 +742,10 @@ class ClashRoyaleEnv(gym.Env):
                             self._damage_tower(t, t_dmg)
             self._spells = remaining_spells
 
-        # 3. Towers fire at nearest alive enemy unit in range (hits ground and air).
-        for side in (0, 1):
-            enemy_side = 1 - side
-            for t in players[side].towers:
-                if not t.alive or not t.active or t.attack_cd > 0.0:
-                    continue
-                best_u: _Unit | None = None
-                best_d2 = t.attack_range * t.attack_range
-                ty = t.y
-                tx = t.x
-                for u in units:
-                    if u.side == enemy_side and u.hp > 0.0:
-                        dy = u.y - ty
-                        dx = u.x - tx
-                        d2 = dy * dy + dx * dx
-                        if d2 <= best_d2:
-                            best_d2 = d2
-                            best_u = u
-                if best_u is not None:
-                    best_u.hp -= t.damage
-                    t.attack_cd = t.hit_speed
-
-        # 4. Units target, move (with bridge lane routing), and attack.
-        for u in units:
-            if u.hp <= 0.0 or u.deploy_ticks > 0:
-                continue
-            spec = u.spec
-            enemy_side = 1 - u.side
-            enemy_towers = players[enemy_side].towers
-
-            target_u: _Unit | None = None
-            target_t: _Tower | None = None
-
-            # Building-targeters ignore troops; other troops scan nearby valid enemy units first.
-            if not spec.targets_buildings_only:
-                sight_sq = max(spec.sight_range, spec.attack_range) ** 2
-                best_d2 = sight_sq
-                uy = u.y
-                ux = u.x
-                u_on_ally_half = uy >= RIVER_Y
-                hits_air = spec.hits_air
-                is_melee = spec.attack_range <= 1.25
-                for cand in units:
-                    if cand.side != enemy_side or cand.hp <= 0.0:
-                        continue
-                    if cand.spec.flying and not hits_air:
-                        continue
-                    # Ground melee units do not aggro across the river unless near a bridge.
-                    if is_melee and not spec.flying and (cand.y >= RIVER_Y) != u_on_ally_half:
-                        if abs(ux - BRIDGE_XS[0]) > 1.5 and abs(ux - BRIDGE_XS[1]) > 1.5:
-                            continue
-                    dy = cand.y - uy
-                    dx = cand.x - ux
-                    d2 = dy * dy + dx * dx
-                    if d2 <= best_d2:
-                        best_d2 = d2
-                        target_u = cand
-
-            if target_u is not None:
-                dy = target_u.y - u.y
-                dx = target_u.x - u.x
-                dist = math.hypot(dy, dx)
-                if dist <= spec.attack_range:
-                    if u.attack_cd <= 0.0:
-                        self._unit_attack_point(u, target_u.y, target_u.x, target_u, None)
-                        u.attack_cd = spec.hit_speed
-                else:
-                    self._move_unit_toward(u, target_u.y, target_u.x)
-            else:
-                # Target nearest alive enemy tower.
-                best_t_d2 = 1e9
-                uy = u.y
-                ux = u.x
-                for t in enemy_towers:
-                    if not t.alive:
-                        continue
-                    dy = t.y - uy
-                    dx = t.x - ux
-                    d2 = dy * dy + dx * dx
-                    if d2 < best_t_d2:
-                        best_t_d2 = d2
-                        target_t = t
-                if target_t is not None:
-                    dist = math.sqrt(best_t_d2)
-                    if dist <= spec.attack_range + target_t.radius:
-                        if u.attack_cd <= 0.0:
-                            self._unit_attack_point(u, target_t.y, target_t.x, None, target_t)
-                            u.attack_cd = spec.hit_speed
-                    else:
-                        self._move_unit_toward(u, target_t.y, target_t.x)
+        # 3-4. Towers fire and units target / move / attack on the fine sub-step grid.
+        by_uid = {u.uid: u for u in units}
+        for _ in range(SUBSTEPS):
+            self._substep(units, by_uid)
 
         # 5. Soft separation between overlapping units on the same layer (ground/air).
         n_units = len(units)
@@ -815,8 +778,8 @@ class ClashRoyaleEnv(gym.Env):
                             uj.y = min(15.8, max(0.2, uj.y + ny))
 
         # 6. Collect dead units and compute realized elixir trades.
-        killed_enemy_elixir = 0.0
-        killed_ally_elixir = 0.0
+        killed_enemy_elixir = spell_enemy_cost
+        killed_ally_elixir = spell_ally_cost
         alive_units: list[_Unit] = []
         for u in units:
             if u.hp > 0.0:
@@ -836,6 +799,157 @@ class ClashRoyaleEnv(gym.Env):
 
         return killed_enemy_elixir, killed_ally_elixir
 
+    def _substep(self, units: list[_Unit], by_uid: dict[int, _Unit]) -> None:
+        """One 0.125s physics sub-step: cooldowns, tower fire, unit targeting/movement/attacks.
+
+        Cooldowns keep their sub-step remainder (cd in (-SUB_DT, 0] after expiry) so the
+        long-run attack rate matches hit_speed exactly instead of rounding up.
+        """
+        players = self._players
+
+        for u in units:
+            if u.attack_cd > 0.0:
+                u.attack_cd -= SUB_DT
+        for p in players:
+            for t in p.towers:
+                if t.attack_cd > 0.0:
+                    t.attack_cd -= SUB_DT
+
+        # Towers fire at the nearest alive, deployed enemy unit in range (hits ground and air).
+        for side in (0, 1):
+            enemy_side = 1 - side
+            for t in players[side].towers:
+                if not t.alive or not t.active or t.attack_cd > 0.0:
+                    continue
+                best_u: _Unit | None = None
+                best_d2 = t.attack_range * t.attack_range
+                ty = t.y
+                tx = t.x
+                for u in units:
+                    if u.side == enemy_side and u.hp > 0.0 and u.deploy_ticks <= 0:
+                        dy = u.y - ty
+                        dx = u.x - tx
+                        d2 = dy * dy + dx * dx
+                        if d2 <= best_d2:
+                            best_d2 = d2
+                            best_u = u
+                if best_u is not None:
+                    best_u.hp -= t.damage
+                    t.attack_cd += t.hit_speed
+
+        # Units target, move (with bridge lane routing), and attack.
+        for u in units:
+            if u.hp <= 0.0 or u.deploy_ticks > 0:
+                continue
+            spec = u.spec
+            enemy_side = 1 - u.side
+            enemy_towers = players[enemy_side].towers
+
+            target_u: _Unit | None = None
+            target_t: _Tower | None = None
+
+            # Building-targeters ignore troops; other troops lock onto a valid enemy unit and
+            # keep it until it dies, leaves sight range, or stops being a valid target.
+            if not spec.targets_buildings_only:
+                sight = max(spec.sight_range, spec.attack_range)
+                sight_sq = sight * sight
+                uy = u.y
+                ux = u.x
+                u_on_ally_half = uy >= RIVER_Y
+                hits_air = spec.hits_air
+                is_melee = spec.attack_range <= 1.25
+                ground_melee = is_melee and not spec.flying
+
+                if u.target_uid:
+                    cand = by_uid.get(u.target_uid)
+                    if (
+                        cand is not None
+                        and cand.side == enemy_side
+                        and cand.hp > 0.0
+                        and cand.deploy_ticks <= 0
+                        and (hits_air or not cand.spec.flying)
+                    ):
+                        dy = cand.y - uy
+                        dx = cand.x - ux
+                        if dy * dy + dx * dx <= sight_sq and not (
+                            ground_melee
+                            and (cand.y >= RIVER_Y) != u_on_ally_half
+                            and abs(ux - BRIDGE_XS[0]) > 1.5
+                            and abs(ux - BRIDGE_XS[1]) > 1.5
+                        ):
+                            target_u = cand
+
+                if target_u is None:
+                    best_d2 = sight_sq
+                    for cand in units:
+                        if cand.side != enemy_side or cand.hp <= 0.0 or cand.deploy_ticks > 0:
+                            continue
+                        if cand.spec.flying and not hits_air:
+                            continue
+                        # Ground melee units do not aggro across the river unless near a bridge.
+                        if ground_melee and (cand.y >= RIVER_Y) != u_on_ally_half:
+                            if abs(ux - BRIDGE_XS[0]) > 1.5 and abs(ux - BRIDGE_XS[1]) > 1.5:
+                                continue
+                        dy = cand.y - uy
+                        dx = cand.x - ux
+                        d2 = dy * dy + dx * dx
+                        if d2 <= best_d2:
+                            best_d2 = d2
+                            target_u = cand
+                    u.target_uid = target_u.uid if target_u is not None else 0
+
+            if target_u is not None:
+                dy = target_u.y - u.y
+                dx = target_u.x - u.x
+                dist = math.hypot(dy, dx)
+                if dist <= spec.attack_range:
+                    if u.attack_cd <= 0.0:
+                        self._unit_attack_point(u, target_u.y, target_u.x, target_u, None)
+                        u.attack_cd += spec.hit_speed
+                else:
+                    self._move_unit_toward(u, target_u.y, target_u.x)
+            else:
+                # Target nearest alive enemy tower.
+                best_t_d2 = 1e9
+                uy = u.y
+                ux = u.x
+                for t in enemy_towers:
+                    if not t.alive:
+                        continue
+                    dy = t.y - uy
+                    dx = t.x - ux
+                    d2 = dy * dy + dx * dx
+                    if d2 < best_t_d2:
+                        best_t_d2 = d2
+                        target_t = t
+                if target_t is not None:
+                    dist = math.sqrt(best_t_d2)
+                    if dist <= spec.attack_range + target_t.radius:
+                        if u.attack_cd <= 0.0:
+                            self._unit_attack_point(u, target_t.y, target_t.x, None, target_t)
+                            u.attack_cd += spec.hit_speed
+                    else:
+                        self._move_unit_toward(u, target_t.y, target_t.x)
+
+    @staticmethod
+    def _knockback_unit(u: _Unit, cy: float, cx: float, dist: float) -> None:
+        """Push a surviving light/medium troop `dist` tiles away from (cy, cx). Giants are immune."""
+        spec = u.spec
+        if spec.targets_buildings_only or spec.name == "giant" or u.max_hp >= KNOCKBACK_HP_LIMIT:
+            return
+        dy = u.y - cy
+        dx = u.x - cx
+        d = math.hypot(dy, dx)
+        if d < 1e-6:
+            # Dead-centre hit: shove toward the unit's own back line.
+            dy, dx, d = (1.0, 0.0, 1.0) if u.side == 0 else (-1.0, 0.0, 1.0)
+        ny = u.y + dy / d * dist
+        nx = u.x + dx / d * dist
+        if not spec.flying and (ny >= RIVER_Y) != (u.y >= RIVER_Y):
+            ny = RIVER_Y + (0.1 if u.y >= RIVER_Y else -0.1)
+        u.y = min(15.8, max(0.2, ny))
+        u.x = min(11.8, max(0.2, nx))
+
     def _unit_attack_point(
         self,
         attacker: _Unit,
@@ -854,7 +968,7 @@ class ClashRoyaleEnv(gym.Env):
             enemy_side = 1 - attacker.side
             hits_air = spec.hits_air
             for u in self._units:
-                if u.side == enemy_side and u.hp > 0.0:
+                if u.side == enemy_side and u.hp > 0.0 and u.deploy_ticks <= 0:
                     if u.spec.flying and not hits_air:
                         continue
                     dy = u.y - cy
@@ -886,7 +1000,7 @@ class ClashRoyaleEnv(gym.Env):
             king.active = True
 
     def _move_unit_toward(self, u: _Unit, goal_y: float, goal_x: float) -> None:
-        step_dist = u.spec.speed * DT
+        step_dist = u.spec.speed * SUB_DT
         wy = goal_y
         wx = goal_x
 
@@ -1166,6 +1280,8 @@ class VectorizedClashEnv:
         domain_rand: bool = False,
         seed: int | None = None,
         auto_reset: bool = True,
+        use_pbrs: bool = True,
+        pbrs_gamma: float = 0.995,
     ) -> None:
         if num_envs < 1:
             raise ValueError(f"num_envs must be >= 1, got {num_envs}")
@@ -1183,7 +1299,13 @@ class VectorizedClashEnv:
                 opp = opponent_factory(idx)
             else:
                 opp = opponent
-            base = ClashRoyaleEnv(opponent=opp, reward_config=reward_config, seed=env_seed)
+            base = ClashRoyaleEnv(
+                opponent=opp,
+                reward_config=reward_config,
+                seed=env_seed,
+                use_pbrs=use_pbrs,
+                pbrs_gamma=pbrs_gamma,
+            )
             self._base_envs.append(base)
             wrapped: gym.Env = DomainRandomizationWrapper(base, seed=env_seed) if domain_rand else base
             self.envs.append(wrapped)

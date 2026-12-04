@@ -141,6 +141,11 @@ class Policy:
                 or abs(f.timestamp_ms - p.timestamp_ms) > NEW_MATCH_GAP_MS:
             self.frames.clear()
             self.frames.extend([f.spatial_grid] * (self.frames.maxlen - 1))
+        elif f.timestamp_ms == p.timestamp_ms:
+            # A stale fallback frame re-sent with the same capture timestamp: appending it again would push the
+            # real motion history out of the 4-frame stack.
+            self.last = f
+            return
         self.frames.append(f.spatial_grid)
         self.last = f
 

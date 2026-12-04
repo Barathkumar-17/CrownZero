@@ -33,7 +33,7 @@ ACTION_WAIT_S = 0.25     # no action by then = no play this tick
 RETRY_S = 2.0            # pause between attempts to start a source, e.g. until the phone is plugged in
 MAX_STALE_S = 2.0        # after this a frozen source publishes nothing
 # Browsers may only connect from the dashboard dev/preview servers; None = non-browser clients.
-ORIGINS = [None] + [f"http://{h}:{p}" for h in ("127.0.0.1", "localhost") for p in (4173, 5173)]
+ORIGINS = [None] + [f"http://{h}:{p}" for h in ("127.0.0.1", "localhost") for p in (4173, 5173, 8080)]  # 8080 = `python -m ui.dashboard`
 
 
 class PhoneSource:

@@ -4,6 +4,11 @@ Loads a trained from-scratch .pt checkpoint and real observations recorded by
 vision/state_extractor.py (states.npz), runs a short distillation / BC /
 temporal-consistency calibration pass, and writes an atomic calibrated .pt.
 
+Every minibatch is exactly doubled with its left-right mirror (RAD, Laskin et al.,
+NeurIPS 2020): spatial columns flipped, princess-tower HP (13, 14) / (16, 17) swapped,
+tile masks flipped and zone labels mapped 12*r + c -> 12*r + (11 - c). The frozen
+teacher anchors BOTH the card and the zone distributions (anchor_kl).
+
 Usage:
     python ml/finetune_live.py --checkpoint best.pt --data data/live_capture/ --out calibrated.pt
 """
@@ -35,8 +40,8 @@ from ml.league_model import (
     build_model,
     infer_legal_card_mask,
     infer_legal_tile_mask,
-    is_card_spell,
 )
+from ml.train_ppo_league import _spell_mask_for_slots, kl_from_logits, mirror_batch
 
 
 def atomic_save_state_dict(model: torch.nn.Module, dst: Path) -> None:
@@ -218,6 +223,7 @@ def finetune_live(
     temp_consistency_coef: float = 0.2,
     device_name: str | None = None,
     seed: int = 42,
+    mirror_aug: bool = True,
 ) -> dict[str, Any]:
     """Run sim-to-real calibration on live phone states.npz and save calibrated .pt."""
     _set_seed(seed)
@@ -265,32 +271,37 @@ def finetune_live(
             gv_b = gv_all[idx]
             cm_b = cm_all[idx]
             tm_b = tm_all[idx]
+            c_y = card_all[idx] if (has_actions and card_all is not None) else None
+            z_y = zone_all[idx] if (has_actions and zone_all is not None) else None
+
+            if mirror_aug:
+                # Exact 2x batch: originals + their left-right mirrors (card labels are invariant).
+                sp_m, gv_m, cm_m, tm_m, z_m = mirror_batch(sp_b, gv_b, cm_b, tm_b, z_y)
+                sp_b = torch.cat([sp_b, sp_m], dim=0)
+                gv_b = torch.cat([gv_b, gv_m], dim=0)
+                cm_b = torch.cat([cm_b, cm_m], dim=0)
+                tm_b = torch.cat([tm_b, tm_m], dim=0)
+                if c_y is not None and z_y is not None and z_m is not None:
+                    c_y = torch.cat([c_y, c_y], dim=0)
+                    z_y = torch.cat([z_y, z_m], dim=0)
+            n_b = sp_b.shape[0]
 
             sp_noisy, gv_noisy = _perturb_live_obs(sp_b, gv_b)
 
-            with torch.no_grad():
-                t_out = teacher(sp_b, gv_b)
-                t_card_m, t_zone_m = apply_legal_masks(
-                    t_out["card_logits"],
-                    t_out["zone_logits"],
-                    legal_card_mask=cm_b,
-                    legal_tile_mask=tm_b,
-                )
-                t_card_probs = F.softmax(t_card_m, dim=-1).detach()
-                t_zone_probs = F.softmax(t_zone_m, dim=-1).detach()
-
-            if has_actions and card_all is not None and zone_all is not None:
-                c_y = card_all[idx]
-                z_y = zone_all[idx]
-                s_out = model(sp_noisy, gv_noisy, card_choice=c_y)
+            if c_y is not None and z_y is not None:
                 safe_cm = cm_b.clone()
-                safe_cm[torch.arange(idx.shape[0], device=device), c_y] = True
-                hand_ids = torch.round(gv_b[:, 4:8]).to(torch.long).cpu().tolist()
-                spell_flags = [
-                    is_card_spell(int(hand_ids[i][int(s) - 1])) if (1 <= int(s) <= 4 and int(hand_ids[i][int(s) - 1]) >= 0) else False
-                    for i, s in enumerate(c_y.cpu().tolist())
-                ]
-                spell_mask = torch.tensor(spell_flags, dtype=torch.bool, device=device)
+                safe_cm[torch.arange(n_b, device=device), c_y] = True
+                spell_mask = _spell_mask_for_slots(gv_b, c_y)
+                with torch.no_grad():
+                    t_out = teacher(sp_b, gv_b, card_choice=c_y)
+                    t_card_m, t_zone_m = apply_legal_masks(
+                        t_out["card_logits"],
+                        t_out["zone_logits"],
+                        legal_card_mask=safe_cm,
+                        legal_tile_mask=tm_b,
+                        is_spell_mask=spell_mask,
+                    )
+                s_out = model(sp_noisy, gv_noisy, card_choice=c_y)
                 s_card_m, s_zone_m = apply_legal_masks(
                     s_out["card_logits"],
                     s_out["zone_logits"],
@@ -303,9 +314,21 @@ def finetune_live(
                 if bool(play_mask.any()):
                     loss = loss + F.cross_entropy(s_zone_m[play_mask], z_y[play_mask])
                 if anchor_kl > 0.0:
-                    kl_card = F.kl_div(F.log_softmax(s_card_m, dim=-1), t_card_probs, reduction="batchmean")
+                    # Teacher anchor KL(teacher || student) on BOTH card and (played) zone heads.
+                    kl_card = kl_from_logits(t_card_m, s_card_m).mean()
                     loss = loss + anchor_kl * kl_card
+                    if bool(play_mask.any()):
+                        kl_zone = kl_from_logits(t_zone_m[play_mask], s_zone_m[play_mask]).mean()
+                        loss = loss + anchor_kl * kl_zone
             else:
+                with torch.no_grad():
+                    t_out = teacher(sp_b, gv_b)
+                    t_card_m, t_zone_m = apply_legal_masks(
+                        t_out["card_logits"],
+                        t_out["zone_logits"],
+                        legal_card_mask=cm_b,
+                        legal_tile_mask=tm_b,
+                    )
                 s_out = model(sp_noisy, gv_noisy)
                 s_card_m, s_zone_m = apply_legal_masks(
                     s_out["card_logits"],
@@ -313,8 +336,8 @@ def finetune_live(
                     legal_card_mask=cm_b,
                     legal_tile_mask=tm_b,
                 )
-                kl_card = F.kl_div(F.log_softmax(s_card_m, dim=-1), t_card_probs, reduction="batchmean")
-                kl_zone = F.kl_div(F.log_softmax(s_zone_m, dim=-1), t_zone_probs, reduction="batchmean")
+                kl_card = kl_from_logits(t_card_m, s_card_m).mean()
+                kl_zone = kl_from_logits(t_zone_m, s_zone_m).mean()
                 win_anchor = _derive_hp_win_anchor(gv_b)
                 win_cal = F.binary_cross_entropy_with_logits(s_out["win_logit"].squeeze(-1), win_anchor)
                 loss = anchor_kl * (kl_card + 0.5 * kl_zone) + 0.25 * win_cal
@@ -352,6 +375,7 @@ def finetune_live(
         "output_checkpoint": str(ckpt_dst),
         "samples": n_samples,
         "mode": "supervised_bc_plus_kl" if has_actions else "self_distillation_calibration",
+        "mirror_aug": bool(mirror_aug),
         "epochs": epochs,
         "start_loss": epoch_losses[0] if epoch_losses else 0.0,
         "end_loss": epoch_losses[-1] if epoch_losses else 0.0,
@@ -372,6 +396,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=32, help="Minibatch size.")
     parser.add_argument("--lr", type=float, default=1e-4, help="Calibration learning rate.")
     parser.add_argument("--anchor-kl", type=float, default=0.5, help="Teacher KL regularization strength.")
+    parser.add_argument("--no-mirror", action="store_true", help="Disable exact 2x left-right mirrored batches.")
     parser.add_argument("--device", default=None, help="Device override (cpu or cuda).")
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
     return parser.parse_args(argv)
@@ -391,6 +416,7 @@ def main(argv: list[str] | None = None) -> int:
         anchor_kl=args.anchor_kl,
         device_name=args.device,
         seed=args.seed,
+        mirror_aug=not args.no_mirror,
     )
     print(
         f"[finetune_live] mode={summary['mode']} samples={summary['samples']} "

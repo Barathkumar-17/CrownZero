@@ -8,6 +8,7 @@ from collections import deque
 import gymnasium as gym
 import numpy as np
 
+from contracts.frame_validators import Validators
 from sim.league_opponents import Action
 
 
@@ -16,6 +17,17 @@ class DomainRandomizationWrapper(gym.Wrapper):
 
     One env step of delay stands for 300 ms of USB ADB lag, so a delay of
     1 or 2 steps is 300-600 ms. The delay is drawn once per episode.
+
+    Dactyl-style curriculum: ``set_progress(p)`` with ``p`` in [0, 1] scales how harsh
+    the dropout and action delay are (OpenAI et al., "Learning Dexterous In-Hand
+    Manipulation", 2018):
+
+    * ``p < 0.40``          no dropout, no delay (clean observations)
+    * ``0.40 <= p < 0.70``  dropout ramps linearly up to a 15-30% band, delay in {0, 1}
+    * ``p >= 0.70``         dropout 25-50%, delay in {1, 2}
+
+    Until ``set_progress`` is called the wrapper keeps its original fixed regime
+    (10-15% dropout, delay in {1, 2}), which is what the legacy tests pin down.
     """
 
     UNIT_CHANNELS = 12
@@ -28,6 +40,16 @@ class DomainRandomizationWrapper(gym.Wrapper):
     JITTER_LIMIT = 1.5
     ELIXIR_NOISE = 0.5
 
+    # Curriculum thresholds and bands (see class docstring).
+    CURRICULUM_RAMP_START = 0.40
+    CURRICULUM_FULL = 0.70
+    RAMP_DROP_HIGH = (0.15, 0.30)
+    FULL_DROP = (0.25, 0.50)
+
+    # global_vector[19] = elapsed_since_last_play_norm (10 s at 2 Hz).
+    ELAPSED_INDEX = 19
+    PLAY_NORM_TICKS = 20.0
+
     def __init__(self, env, seed: int | None = None):
         super().__init__(env)
         self._rng = np.random.default_rng(seed)
@@ -35,6 +57,36 @@ class DomainRandomizationWrapper(gym.Wrapper):
         self._dropout_mask = None
         self._delay = None
         self._pending = None
+        self._progress: float | None = None  # None -> legacy fixed regime
+        self._ticks_since_sent = 0
+
+    @property
+    def progress(self) -> float:
+        """Curriculum progress; 1.0 until set_progress() has been called."""
+        return 1.0 if self._progress is None else self._progress
+
+    def set_progress(self, p: float) -> None:
+        """Set curriculum progress p in [0, 1]. Delay applies from the next reset, dropout immediately."""
+        p = float(p)
+        if not math.isfinite(p) or p < 0.0 or p > 1.0:
+            raise ValueError(f"progress must be in [0.0, 1.0], got {p}")
+        self._progress = p
+
+    @staticmethod
+    def curriculum_params(p: float) -> tuple[float, float, tuple[int, int]]:
+        """Return (drop_low, drop_high, (delay_min, delay_max)) for progress p."""
+        cls = DomainRandomizationWrapper
+        if p < cls.CURRICULUM_RAMP_START:
+            return 0.0, 0.0, (0, 0)
+        if p < cls.CURRICULUM_FULL:
+            t = (p - cls.CURRICULUM_RAMP_START) / (cls.CURRICULUM_FULL - cls.CURRICULUM_RAMP_START)
+            return cls.RAMP_DROP_HIGH[0] * t, cls.RAMP_DROP_HIGH[1] * t, (0, 1)
+        return cls.FULL_DROP[0], cls.FULL_DROP[1], (1, 2)
+
+    def _regime(self) -> tuple[float, float, tuple[int, int]]:
+        if self._progress is None:
+            return self.DROP_LOW, self.DROP_HIGH, (1, 2)
+        return self.curriculum_params(self._progress)
 
     def reset(self, *, seed=None, options=None):
         if seed is not None:
@@ -42,14 +94,23 @@ class DomainRandomizationWrapper(gym.Wrapper):
         obs, info = self.env.reset(seed=seed, options=options)
         self._dropout_left = 0
         self._dropout_mask = None
-        self._delay = int(self._rng.integers(1, 3))
+        _, _, (delay_lo, delay_hi) = self._regime()
+        self._delay = int(self._rng.integers(delay_lo, delay_hi + 1))
         self._pending = deque(Action.wait() for _ in range(self._delay))
+        self._ticks_since_sent = 0
         return self._randomize(obs), info
 
     def step(self, action):
         if self._pending is None:
             raise RuntimeError("reset the environment before stepping")
-        self._pending.append(self._copy_action(action))
+        sent = self._copy_action(action)
+        # The cooldown signal tracks when the policy SENT a play, not when the lagged
+        # env receives it, so the policy sees an explicit cooldown under action delay.
+        if sent["action_card_slot"] > 0:
+            self._ticks_since_sent = 0
+        else:
+            self._ticks_since_sent += 1
+        self._pending.append(sent)
         delayed = self._pending.popleft()
         obs, reward, terminated, truncated, info = self.env.step(delayed)
         return self._randomize(obs), reward, terminated, truncated, info
@@ -63,7 +124,10 @@ class DomainRandomizationWrapper(gym.Wrapper):
             )
         occupied = np.any(spatial[: self.UNIT_CHANNELS] > 1e-6, axis=0)
         if self._dropout_left <= 0:
-            self._dropout_mask, duration = self.plan_dropout(self._rng, occupied)
+            drop_low, drop_high, _ = self._regime()
+            self._dropout_mask, duration = self.plan_dropout(
+                self._rng, occupied, drop_low=drop_low, drop_high=drop_high
+            )
             self._dropout_left = duration
         self._dropout_left -= 1
         spatial = self.apply_dropout(spatial, self._dropout_mask)
@@ -72,24 +136,42 @@ class DomainRandomizationWrapper(gym.Wrapper):
             spatial[channel] = self.shift_grid(spatial[channel], dy, dx)
         noise = float(self._rng.uniform(-self.ELIXIR_NOISE, self.ELIXIR_NOISE))
         global_vector = self.apply_elixir_noise(global_vector, noise)
+        if global_vector.shape[0] > self.ELAPSED_INDEX:
+            global_vector[self.ELAPSED_INDEX] = np.float32(
+                min(1.0, self._ticks_since_sent / self.PLAY_NORM_TICKS)
+            )
         out = dict(obs)
         out["spatial_grid"] = spatial
         out["global_vector"] = global_vector
+        # Elixir noise moved global_vector[0]; rebuild the card mask from the noisy vector so
+        # it stays exactly consistent with Validators.check_card_mask_consistency.
+        out["legal_card_mask"] = Validators.expected_card_mask(global_vector)
         return out
 
     @staticmethod
-    def dropout_count(n_cells: int, rate: float) -> int:
-        """How many occupied cells to drop. Stays inside 10-15% when that is possible."""
+    def dropout_count(
+        n_cells: int,
+        rate: float,
+        drop_low: float | None = None,
+        drop_high: float | None = None,
+    ) -> int:
+        """How many occupied cells to drop. Stays inside [drop_low, drop_high] (default 10-15%) when possible."""
         if n_cells <= 0:
             return 0
-        low = math.ceil(DomainRandomizationWrapper.DROP_LOW * n_cells - 1e-9)
-        high = math.floor(DomainRandomizationWrapper.DROP_HIGH * n_cells + 1e-9)
-        if low > high:
+        if drop_low is None:
+            drop_low = DomainRandomizationWrapper.DROP_LOW
+        if drop_high is None:
+            drop_high = DomainRandomizationWrapper.DROP_HIGH
+        if drop_high <= 0.0:
+            return 0
+        low = math.ceil(drop_low * n_cells - 1e-9)
+        high = math.floor(drop_high * n_cells + 1e-9)
+        width = drop_high - drop_low
+        if low > high or width <= 0.0:
             guess = int(np.rint(rate * n_cells))
             return min(n_cells, max(0, guess))
         span = high - low + 1
-        width = DomainRandomizationWrapper.DROP_HIGH - DomainRandomizationWrapper.DROP_LOW
-        t = (rate - DomainRandomizationWrapper.DROP_LOW) / width
+        t = (rate - drop_low) / width
         if t < 0.0:
             t = 0.0
         if t > 0.999999:
@@ -97,15 +179,23 @@ class DomainRandomizationWrapper(gym.Wrapper):
         return low + int(t * span)
 
     @staticmethod
-    def plan_dropout(rng, occupied: np.ndarray) -> tuple[np.ndarray, int]:
+    def plan_dropout(
+        rng,
+        occupied: np.ndarray,
+        drop_low: float | None = None,
+        drop_high: float | None = None,
+    ) -> tuple[np.ndarray, int]:
+        if drop_low is None:
+            drop_low = DomainRandomizationWrapper.DROP_LOW
+        if drop_high is None:
+            drop_high = DomainRandomizationWrapper.DROP_HIGH
         duration = int(rng.integers(1, 3))
-        rate = float(rng.uniform(
-            DomainRandomizationWrapper.DROP_LOW,
-            DomainRandomizationWrapper.DROP_HIGH,
-        ))
+        rate = float(rng.uniform(drop_low, drop_high))
         mask = np.zeros(occupied.shape, dtype=bool)
         index = np.flatnonzero(np.asarray(occupied, dtype=bool))
-        n_drop = DomainRandomizationWrapper.dropout_count(int(index.size), rate)
+        n_drop = DomainRandomizationWrapper.dropout_count(
+            int(index.size), rate, drop_low, drop_high
+        )
         if n_drop > 0:
             picked = rng.choice(index, size=n_drop, replace=False)
             mask.ravel()[picked] = True

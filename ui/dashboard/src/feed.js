@@ -53,10 +53,25 @@ export function decodeBoard(vision) {
   return out
 }
 
-const DEFAULT_URL = 'ws://127.0.0.1:8765'
-export function feedUrl() {
+// Real stack: the orchestrator publishes the unwrapped vision_to_policy state (and takes {"source": ...} control
+// messages) on :8765; the policy server publishes the unwrapped policy_to_executor_and_ui action on :8766.
+// `?ws=url[,url]` overrides both; mock_publisher.py / realistic_mock.py send one combined envelope instead.
+export const STATE_URL = 'ws://127.0.0.1:8765'
+export const ACTION_URL = 'ws://127.0.0.1:8766'
+export function feedUrls() {
   const q = new URLSearchParams(location.search).get('ws')
-  return q || DEFAULT_URL
+  const urls = q ? q.split(',').map((s) => s.trim()).filter(Boolean) : []
+  return urls.length ? urls : [STATE_URL, ACTION_URL]
+}
+export const feedUrl = () => feedUrls()[0]
+
+// One message -> { state?, action? }. Accepts the combined envelope or either unwrapped message.
+export function classify(msg) {
+  if (!msg || typeof msg !== 'object') return {}
+  if (msg.policy_to_executor_and_ui || msg.vision_to_policy) return { state: msg.vision_to_policy, action: msg.policy_to_executor_and_ui }
+  if (msg.spatial_grid_b64 && msg.global_vector) return { state: msg }
+  if ('action_card_slot' in msg && 'action_zone_xy' in msg) return { action: msg }
+  return {}
 }
 
 export function useFeed() {
@@ -66,68 +81,102 @@ export function useFeed() {
   const [hist, setHist] = useState({ win: [], mine: [], enemy: [], log: [] })
   const [hz, setHz] = useState(0)
   const [frames, setFrames] = useState(0)
-  const sock = useRef(null)
+  const socks = useRef([])
   const last = useRef(0)
   const stamps = useRef([])
 
   useEffect(() => {
     let alive = true
-    let timer = null
-    let attempt = 0
-    const open = () => {
-      if (!alive) return
-      let ws
-      try { ws = new WebSocket(feedUrl()) } catch { timer = setTimeout(open, 1500); return }
-      sock.current = ws
-      ws.onopen = () => { attempt = 0; setStatus('stale') }
-      ws.onmessage = (ev) => {
-        let msg
-        try { msg = JSON.parse(ev.data) } catch { return }
-        const policy = msg.policy_to_executor_and_ui
-        if (!policy) return
-        const now = performance.now()
-        last.current = now
+    const timers = new Set()
+    const urls = feedUrls()
+    const latest = { state: null, board: null, action: null }
+    const recent = new Map() // timestamp_ms -> state, so an action is paired with the state it answered
+    const openCount = { n: 0 }
+
+    const onData = ({ state, action }) => {
+      const now = performance.now()
+      last.current = now
+      let paired = latest.state
+      if (state) {
+        latest.state = state
+        latest.board = decodeBoard(state)
+        recent.set(state.timestamp_ms, state)
+        if (recent.size > 16) recent.delete(recent.keys().next().value)
+        paired = state
+      }
+      if (action) {
+        latest.action = action
+        paired = recent.get(action.timestamp_ms) || paired
         stamps.current = [...stamps.current.filter((t) => now - t < 4000), now]
-        const board = decodeBoard(msg.vision_to_policy)
-        setFrame({ policy, vision: msg.vision_to_policy, board, at: now })
-        setLat((h) => [...h.slice(-59), Number(policy.inference_ms) || 0])
-        const g = msg.vision_to_policy?.global_vector
+      }
+      if (!latest.state && !latest.action) return
+      setFrame({ policy: latest.action || undefined, vision: latest.state || undefined, board: latest.board || { units: [], towers: null }, at: now })
+      if (action) {
+        const g = paired?.global_vector
+        setLat((h) => [...h.slice(-59), Number(action.inference_ms) || 0])
         setHist((h) => {
-          const log = policy.action_card_slot > 0 && (!h.log.length || h.log[0].t !== policy.timestamp_ms)
-            ? [{ t: policy.timestamp_ms, slot: policy.action_card_slot, zone: policy.action_zone_xy, card: g ? DECK[g[3 + policy.action_card_slot]]?.name : null }, ...h.log].slice(0, 8)
+          const log = action.action_card_slot > 0 && (!h.log.length || h.log[0].t !== action.timestamp_ms)
+            ? [{ t: action.timestamp_ms, slot: action.action_card_slot, zone: action.action_zone_xy, card: g ? DECK[g[3 + action.action_card_slot]]?.name : null }, ...h.log].slice(0, 8)
             : h.log
           return {
-            win: [...h.win.slice(-59), policy.win_prob],
+            win: [...h.win.slice(-59), action.win_prob],
             mine: [...h.mine.slice(-59), g ? g[0] * 10 : 0],
-            enemy: [...h.enemy.slice(-59), policy.est_enemy_elixir],
+            enemy: [...h.enemy.slice(-59), action.est_enemy_elixir],
             log,
           }
         })
         setFrames((n) => n + 1)
-        setStatus('live')
       }
-      ws.onclose = () => {
-        if (!alive) return
-        setStatus('offline')
-        attempt += 1
-        timer = setTimeout(open, Math.min(4000, 400 * attempt))
-      }
-      ws.onerror = () => { try { ws.close() } catch { /* ignore */ } }
+      setStatus('live')
     }
-    open()
+
+    const connect = (url, i) => {
+      let attempt = 0
+      const open = () => {
+        if (!alive) return
+        let ws
+        try { ws = new WebSocket(url) } catch { const t = setTimeout(open, 1500); timers.add(t); return }
+        socks.current[i] = ws
+        ws.onopen = () => { attempt = 0; ws.__open = true; openCount.n += 1; setStatus((s) => (s === 'live' ? s : 'stale')) }
+        ws.onmessage = (ev) => {
+          let msg
+          try { msg = JSON.parse(ev.data) } catch { return }
+          const parts = classify(msg)
+          if (parts.state || parts.action) onData(parts)
+        }
+        ws.onclose = () => {
+          if (!alive) return
+          if (ws.__open) openCount.n -= 1
+          if (openCount.n === 0) setStatus('offline')
+          attempt += 1
+          const t = setTimeout(open, Math.min(4000, 400 * attempt))
+          timers.add(t)
+        }
+        ws.onerror = () => { try { ws.close() } catch { /* ignore */ } }
+      }
+      open()
+    }
+    urls.forEach(connect)
+
     const watch = setInterval(() => {
       const now = performance.now()
       if (last.current && now - last.current > 2500) setStatus((s) => (s === 'live' ? 'stale' : s))
       const n = stamps.current.filter((t) => now - t < 4000).length
       setHz(n / 4)
     }, 500)
-    return () => { alive = false; clearTimeout(timer); clearInterval(watch); try { sock.current?.close() } catch { /* ignore */ } }
+    return () => {
+      alive = false
+      timers.forEach(clearTimeout)
+      clearInterval(watch)
+      socks.current.forEach((s) => { try { s?.close() } catch { /* ignore */ } })
+    }
   }, [])
 
-  // fire-and-forget: tells the policy side which source to read. Never awaited.
+  // fire-and-forget: tells the orchestrator which source to read ({"source": ...} on the state socket). Never awaited.
   const requestSource = (source) => {
     try {
-      if (sock.current?.readyState === WebSocket.OPEN) sock.current.send(JSON.stringify({ type: 'set_source', source }))
+      const ws = socks.current[0]
+      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'set_source', source }))
     } catch { /* ignore */ }
   }
   return { frame, status, lat, hist, hz, frames, requestSource }

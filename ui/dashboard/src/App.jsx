@@ -33,7 +33,7 @@ export default function App() {
               <Heading title="Live battle" sub={sub} source={source} onSource={onSource} />
               <div className="row-a">
                 <section className="card hero-card">
-                  <header className="card__h"><span>Board</span><em>{p ? `Plays slot ${p.action_card_slot || '–'} at ${p.action_zone_xy?.join(', ')}` : ''}</em></header>
+                  <header className="card__h"><span>Board</span><em>{p ? (p.action_card_slot === 0 ? 'Holding elixir (wait)' : `Plays slot ${p.action_card_slot} at ${p.action_zone_xy?.join(', ')}`) : ''}</em></header>
                   <div className="hero">
                     <Arena board={frame?.board} heat={p?.heatmap_8x12} zone={p?.action_zone_xy} plays={p?.top3_plays} />
                     <Hand vision={frame?.vision} policy={p} />

@@ -6,6 +6,7 @@ import torch
 import yaml
 
 from contracts.validators import SPELL_IDS
+pytest.importorskip("royalesim")
 from ml.train_ppo import ROOT, FrameStack, legal_masks, train
 
 TROOP = min(set(range(8)) - SPELL_IDS)

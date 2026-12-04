@@ -38,6 +38,7 @@ class AuditError(Exception):
     """One check failed. The message is printed as-is."""
 
 
+DEFAULT_MODEL, FALLBACK_MODEL = "ml/model.py", "ml/league_model.py"
 CONFIG_PATHS = (Path("ml") / "configs" / "base.yaml", Path("configs") / "base.yaml")
 
 
@@ -157,7 +158,9 @@ class SubmissionVerifier:
         checkpoint = SubmissionVerifier.resolve_path(repo, args.checkpoint)
         logs = Path(args.logs).resolve() if args.logs else (repo / "audit" / "logs")
         report_path = Path(args.report).resolve() if args.report else (repo / "audit" / "BENCHMARK_REPORT.md")
-        model_path = SubmissionVerifier.resolve_path(repo, args.model)
+        explicit_model = args.model is not None  # an explicit --model is never second-guessed
+        model_path = SubmissionVerifier.resolve_path(repo, args.model or DEFAULT_MODEL)
+        fallback_path = None if explicit_model else SubmissionVerifier.resolve_path(repo, FALLBACK_MODEL)
 
         if not checkpoint.is_file():
             failures.append(f"missing checkpoint: {checkpoint.as_posix()}")
@@ -169,7 +172,7 @@ class SubmissionVerifier:
 
         if checkpoint.is_file() and model_path.is_file():
             SubmissionVerifier._run_model_checks(
-                repo, checkpoint, contract, args.smoke_seconds, failures, measured, model_path
+                repo, checkpoint, contract, args.smoke_seconds, failures, measured, model_path, fallback_path
             )
 
         text = SubmissionVerifier.render_report(table, source, measured)
@@ -181,10 +184,28 @@ class SubmissionVerifier:
         return 1 if failures else 0
 
     @staticmethod
-    def _run_model_checks(repo, checkpoint, contract, smoke_seconds, failures, measured, model_file=None) -> None:
+    def _run_model_checks(
+        repo, checkpoint, contract, smoke_seconds, failures, measured, model_file=None, fallback_file=None
+    ) -> None:
         try:
             torch, nn, functional = SubmissionVerifier.import_torch()
-            model, build = SubmissionVerifier.load_model(repo, checkpoint, torch, nn, model_file)
+            try:
+                model, build = SubmissionVerifier.load_model(repo, checkpoint, torch, nn, model_file)
+            except AuditError as exc:
+                # No --model given and the default module's state_dict does not fit (e.g. a league checkpoint):
+                # try the league architecture before calling the submission broken.
+                if (
+                    fallback_file is None
+                    or not Path(fallback_file).is_file()
+                    or not str(exc).startswith("checkpoint does not match build_model()")
+                ):
+                    raise
+                print(f"note: checkpoint does not fit {Path(model_file).name}; retrying with {Path(fallback_file).name}")
+                try:
+                    model, build = SubmissionVerifier.load_model(repo, checkpoint, torch, nn, fallback_file)
+                except AuditError as exc2:
+                    first = str(exc).splitlines()[0] if str(exc) else "checkpoint does not match build_model()"
+                    raise AuditError(f"{first} ({Path(model_file).name}); fallback {Path(fallback_file).name}: {exc2}") from exc2
         except AuditError as exc:
             failures.append(str(exc))
             return
@@ -231,8 +252,9 @@ class SubmissionVerifier:
         parser.add_argument("--checkpoint", required=True)
         parser.add_argument(
             "--model",
-            default="ml/model.py",
-            help="module defining build_model(), relative to the repo root (ml/league_model.py for the league stack)",
+            default=None,
+            help=f"module defining build_model(), relative to the repo root (default {DEFAULT_MODEL}, "
+            f"falling back to {FALLBACK_MODEL} when the checkpoint is a league checkpoint)",
         )
         parser.add_argument("--repo-root", default=None)
         parser.add_argument("--logs", default=None)
