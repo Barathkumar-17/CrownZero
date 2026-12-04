@@ -59,7 +59,7 @@ Notes
 | strict load of model.pt into ml.league_model.build_model(variant "final") | | load_state_dict(strict=True) succeeds | OK |
 | parameter count | 888521 | 888521 | OK |
 
-Other manifest facts: git_sha 56b0ff4 is not in this clone, git_branch feat/integrate-slice1-verified, git_dirty true. The freeze came from uncommitted code, so the exact source cannot be reproduced from git.
+Other manifest facts: git_sha 56b0ff4 exists in this clone but is not on any branch, git_branch feat/integrate-slice1-verified, git_dirty true. The freeze came from uncommitted code, so the exact source cannot be reproduced from git.
 
 ## Live pipeline test (real code path)
 
