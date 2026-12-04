@@ -25,7 +25,8 @@ sys.path.insert(0, str(ROOT))
 
 CKPT = ROOT / "stable_release" / "v4-frozen" / "model.pt"
 ENV_SEED0, OPP_SEED0, INIT_SEED = 1000, 5000, 0
-AGENTS = ["b_trained", "b_untrained", "a_untrained", "random_bot", "do_nothing"]
+AGENTS = ["b_trained", "b_untrained", "a_untrained", "random_bot", "do_nothing", "b_trained_sampled", "b_trained_stateless"]
+MAIN_AGENTS = AGENTS[:5]  # sensitivity variants (sampled actions / no GRU memory) are run separately
 OPPONENTS = ["passive", "bridge_spam", "heavy_beatdown", "random", "do_nothing"]
 WAIT = {"action_card_slot": 0, "action_zone_xy": [0, 0]}
 
@@ -60,6 +61,10 @@ def make_engine(agent: str):
     from serve.league_policy_server import PolicyEngine
     if agent == "b_trained":
         return PolicyEngine(CKPT)
+    if agent == "b_trained_sampled":  # same weights, actions sampled from the policy instead of argmax
+        return PolicyEngine(CKPT, deterministic=False)
+    if agent == "b_trained_stateless":  # same weights, GRU memory reset every step
+        return PolicyEngine(CKPT, use_recurrent_state=False)
     if agent == "b_untrained":
         torch.manual_seed(INIT_SEED)
         return PolicyEngine(None)
@@ -117,7 +122,7 @@ def run_task(task):
     import torch
     torch.set_num_threads(1)
     agent, opp, n, start = task
-    engine = make_engine(agent) if agent in ("b_trained", "b_untrained", "a_untrained") else None
+    engine = make_engine(agent) if agent in ("b_trained", "b_untrained", "a_untrained", "b_trained_sampled", "b_trained_stateless") else None
     rows = []
     for i in range(start, start + n):
         try:
@@ -174,7 +179,7 @@ def main():
     ap.add_argument("--out", default=str(ROOT / "audit/benchmarks/stack_comparison.json"))
     ap.add_argument("--time-run", action="store_true")
     ap.add_argument("--latency-only", action="store_true")
-    ap.add_argument("--agents", nargs="*", default=AGENTS)
+    ap.add_argument("--agents", nargs="*", default=MAIN_AGENTS)
     a = ap.parse_args()
     out = Path(a.out)
     prev = json.loads(out.read_text()) if out.exists() else {}
