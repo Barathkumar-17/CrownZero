@@ -235,6 +235,10 @@ def freeze_release(
         require_torch=require_torch,
     )
 
+    # Read git state before the staging dir exists, or the staging dir itself
+    # shows up in `git status` and every release is marked dirty.
+    git_info = git_metadata(repo)
+
     release_root.mkdir(parents=True, exist_ok=True)
     staging_dir = Path(tempfile.mkdtemp(prefix=f".{tag}_staging_", dir=str(release_root)))
     try:
@@ -258,7 +262,6 @@ def freeze_release(
             source_config_str = "generated_default"
 
         created_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        git_info = git_metadata(repo)
         manifest: dict[str, Any] = {
             "tag": tag,
             "created_at_utc": created_utc,
