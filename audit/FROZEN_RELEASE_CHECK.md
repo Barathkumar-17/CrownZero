@@ -1,6 +1,10 @@
 # Frozen release check: stable_release/v4-frozen vs current schema
 
-Status: DRAFT (part 1 of 3: schema diff). Verdict section is filled in at the end.
+Status: final. Test file: tests/test_frozen_release_schema.py (6 pass, 3 strict xfail).
+
+## Verdict: DOES NOT MATCH
+
+The frozen model loads and runs, and tensor shapes and heads are identical. But the frozen schema is 1.0.0 and the live one is 1.1.0, the schema checksum in the manifest does not match the committed file, and the live extractor feeds the model inputs it never saw in training.
 
 ## Schema files and versions in the repo (branch based on main 917d4d0)
 
@@ -9,7 +13,7 @@ Status: DRAFT (part 1 of 3: schema diff). Verdict section is filled in at the en
 | contracts/state_schema.json (live; read by contracts/validators.py, contracts/frame_validators.py, vision/state_extractor.py, serve/*) | 1.1.0 |
 | stable_release/v4-frozen/state_schema.json (copy made at freeze time) | 1.0.0 |
 
-No other state_schema file exists. Remote branch fix/extractor-schema-1.1.0 (4c4... tip 37162af "Update the schema copy to v1.1.0") carries a
+No other state_schema file exists. Remote branch fix/extractor-schema-1.1.0 (tip 37162af "Update the schema copy to v1.1.0") carries a
 contracts/state_schema.json that is byte-identical in content to main's (empty diff), so it adds no third version.
 The runtime message schema_version string comes from contracts/state_schema.json, so live messages are stamped 1.1.0.
 
@@ -43,4 +47,36 @@ Heads (card 5, zone 96, win, enemy elixir) and tensor shapes are identical. Coun
 
 Notes
 - A: channel 13 live vs training differ (enemy pocket unlock). Small, only matters after a princess tower falls.
-- B: see the live-pipeline findings in the test section below (filled in next commit).
+- B: see the live-pipeline findings below.
+
+## Manifest and model checks (recomputed)
+
+| Item | Manifest | Recomputed | Result |
+|---|---|---|---|
+| model.pt sha256 | d1bbcd73...5343 | same | OK (3,574,249 bytes) |
+| config.yaml sha256 | d132b5ec...e2f09 | same | OK |
+| state_schema.json sha256 | fca130fb...d8e | a86fe11e...b4d8e on the committed (LF) file | MISMATCH. The manifest hash equals the file with CRLF line endings, so the content is the same and only line endings differ (hash taken on Windows, git stores LF). |
+| strict load of model.pt into ml.league_model.build_model(variant "final") | | load_state_dict(strict=True) succeeds | OK |
+| parameter count | 888521 | 888521 | OK |
+
+Other manifest facts: git_sha 56b0ff4 is not in this clone, git_branch feat/integrate-slice1-verified, git_dirty true. The freeze came from uncommitted code, so the exact source cannot be reproduced from git.
+
+## Live pipeline test (real code path)
+
+Frames from vision/fixtures go through vision/state_extractor.Extractor, then message(), then serve/league_policy_server.PolicyEngine (validators, frame stack, model, output validation). All 6 frames are accepted and give valid heads (card slot 0..4, zone row 0..7 and col 0..11, win_prob 0..1, enemy elixir 0..10). So nothing crashes.
+
+But the inputs are outside what the model was trained on (strict xfail test):
+- The extractor reads the phone deck (goblin_barrel, baby_dragon, mini_pekka, dart_goblin, tesla, the_log, knight, valkyrie). The schema deck is knight, archers, giant, musketeer, valkyrie, minions, fireball, arrows. Most real cards get id -1 (frames show 1 to 4 hand slots at -1; next card -1 in 4 of 6 frames). Training (sim/league_env.py) only ever wrote ids 0..7.
+- Unit channels 0..11 are always zero (code comment: no archetype classifier yet). Training had units there.
+- Because ids are -1, legal_card_mask is [1,0,0,0,0] in every frame, so the policy can only wait.
+- Channel 13 never unlocks the enemy pocket after a tower falls (training did).
+
+Also: the extractor and the training sim both follow the 1.1.0 layout (global_vector slots, tower order, normalisation), so layout drift is not the problem. The problem is content.
+
+## What a re-freeze would need (not done here)
+1. Decide the deck. Either the extractor learns the 8 schema cards, or the schema and model are retrained for the phone deck. Right now they disagree.
+2. Add the missing unit-archetype reader in the extractor, or retrain without those channels.
+3. Make channel 13 consistent between sim and extractor.
+4. Commit all code first (the v4 freeze was git_dirty), then run scripts/freeze_release.py so schema_version becomes 1.1.0 and the hashes are computed on the committed bytes. Normalise line endings (add .gitattributes eol=lf for the release folder) so the manifest hash is reproducible.
+5. Remove the three xfail markers in tests/test_frozen_release_schema.py; strict mode will fail loudly if they are left in after the fix.
+
