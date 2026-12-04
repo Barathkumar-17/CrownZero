@@ -3,7 +3,9 @@ Decisions at 2 Hz; get() waits at most 150 ms for a new frame, then reuses the l
 import subprocess, threading, time
 
 W, H = 720, 1600  # decode size; all calibration is in screen fractions, so resolution is free
-SILENT_S = 5  # no picture for this long: restart the stream, the link may be dead without having closed
+# No picture for this long: restart the stream, the link may be dead without having closed. A still screen
+# (menus) also sends nothing, so this must be far longer than any normal pause; an exited process restarts at once.
+SILENT_S = 30
 
 
 class PhoneCapture:
@@ -52,12 +54,15 @@ class PhoneCapture:
         """-> (frame RGB uint8 [H,W,3] or None, host receive time ms, is_stale)"""
         with self._cond:
             fresh = self._cond.wait_for(lambda: self._ts > self._given, timeout)
-            if time.monotonic() - self._heard > SILENT_S:  # a still screen also sends nothing; a restart does no harm there
+            silent = time.monotonic() - self._heard > SILENT_S
+            if silent:
                 self._heard = time.monotonic()
-                self._kill()  # ends the blocked read in _loop, which starts a new stream
             self.stale_reuses += not fresh
             self._given = self._ts
-            return self._frame, self._ts, not fresh
+            got = self._frame, self._ts, not fresh
+        if silent:  # outside the lock: _kill waits for the processes to exit
+            self._kill()  # ends the blocked read in _loop, which starts a new stream
+        return got
 
     def close(self):
         self._stop = True
