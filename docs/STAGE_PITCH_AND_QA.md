@@ -15,7 +15,7 @@ Note: the checkpoint in `stable_release/v4-frozen/` is untrained frontier-model 
 
 ### 0:00 to 0:30, Problem and live hook
 - **On screen:** Battle tab running live at 2 Hz with the 8x12 placement probability heatmap updating on every tick.
-- **Speaker:** "Clash Royale runs in real time with partial observability, continuous troop movement, and a 480-option factored action space at every decision tick. Most bots fail the PS-AI-02 rules by calling external LLMs, loading pretrained weights, or writing if-else rules like playing Valkyrie at the bridge. What you see on screen is our `ClashRoyaleNet` v2 neural policy with 1,742,593 parameters, trained from blank random weights inside the 24-hour window, running locally on CPU at 7.95 milliseconds p95 per tick."
+- **Speaker:** "Clash Royale runs in real time with partial observability, continuous troop movement, and a 480-option factored action space at every decision tick. Most bots fail the PS-AI-02 rules by calling external LLMs, loading pretrained weights, or writing if-else rules like playing Valkyrie at the bridge. What you see on screen is our `ClashRoyaleNet` v2 neural policy with 1,742,593 parameters, trained from blank random weights inside the 24-hour window, running locally on CPU at about 3 to 4 milliseconds p95 per decision on this laptop, against a 15-millisecond limit."
 
 ### 0:30 to 1:15, Architecture and legality contract
 - **On screen:** Point to the 8x12 heatmap, the top 3 plays rail, the win-probability bar, and the enemy elixir gauge.
