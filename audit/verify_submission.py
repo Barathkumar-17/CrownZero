@@ -154,7 +154,7 @@ class SubmissionVerifier:
         checkpoint = SubmissionVerifier.resolve_path(repo, args.checkpoint)
         logs = Path(args.logs).resolve() if args.logs else (repo / "audit" / "logs")
         report_path = Path(args.report).resolve() if args.report else (repo / "audit" / "BENCHMARK_REPORT.md")
-        model_path = repo / "ml" / "model.py"
+        model_path = SubmissionVerifier.resolve_path(repo, args.model)
 
         if not checkpoint.is_file():
             failures.append(f"missing checkpoint: {checkpoint.as_posix()}")
@@ -166,7 +166,7 @@ class SubmissionVerifier:
 
         if checkpoint.is_file() and model_path.is_file():
             SubmissionVerifier._run_model_checks(
-                repo, checkpoint, contract, args.smoke_seconds, failures, measured
+                repo, checkpoint, contract, args.smoke_seconds, failures, measured, model_path
             )
 
         text = SubmissionVerifier.render_report(table, source, measured)
@@ -178,10 +178,10 @@ class SubmissionVerifier:
         return 1 if failures else 0
 
     @staticmethod
-    def _run_model_checks(repo, checkpoint, contract, smoke_seconds, failures, measured) -> None:
+    def _run_model_checks(repo, checkpoint, contract, smoke_seconds, failures, measured, model_file=None) -> None:
         try:
             torch, nn, functional = SubmissionVerifier.import_torch()
-            model, build = SubmissionVerifier.load_model(repo, checkpoint, torch, nn)
+            model, build = SubmissionVerifier.load_model(repo, checkpoint, torch, nn, model_file)
         except AuditError as exc:
             failures.append(str(exc))
             return
@@ -226,6 +226,11 @@ class SubmissionVerifier:
     def parse_args(argv: list[str]) -> argparse.Namespace:
         parser = argparse.ArgumentParser(description="Audit a PS-AI-02 submission.")
         parser.add_argument("--checkpoint", required=True)
+        parser.add_argument(
+            "--model",
+            default="ml/model.py",
+            help="module defining build_model(), relative to the repo root (ml/league_model.py for the league stack)",
+        )
         parser.add_argument("--repo-root", default=None)
         parser.add_argument("--logs", default=None)
         parser.add_argument("--report", default=None)
@@ -286,8 +291,8 @@ class SubmissionVerifier:
         return torch, nn, functional
 
     @staticmethod
-    def import_build_model(repo: Path):
-        path = repo / "ml" / "model.py"
+    def import_build_model(repo: Path, model_file: Path | None = None):
+        path = Path(model_file) if model_file else repo / "ml" / "model.py"
         if not path.is_file():
             raise AuditError(f"missing model module: {path}")
         mod_name = f"clash_ai_ml_model_{path.stat().st_mtime_ns}_{id(path)}"
@@ -393,10 +398,10 @@ class SubmissionVerifier:
         raise AuditError("checkpoint is not a model state_dict")
 
     @staticmethod
-    def load_model(repo: Path, checkpoint: Path, torch, nn):
+    def load_model(repo: Path, checkpoint: Path, torch, nn, model_file: Path | None = None):
         if not checkpoint.is_file():
             raise AuditError(f"missing checkpoint: {checkpoint}")
-        build = SubmissionVerifier.import_build_model(repo)
+        build = SubmissionVerifier.import_build_model(repo, model_file)
         model = SubmissionVerifier.call_build(build, nn, SubmissionVerifier.load_build_config(repo))
         blob = SubmissionVerifier.read_checkpoint(checkpoint, torch)
         state = SubmissionVerifier.extract_state_dict(blob, nn, torch)
