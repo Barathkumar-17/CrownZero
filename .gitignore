@@ -2,3 +2,7 @@ __pycache__/
 # raw captures show the player account
 vision/debug/
 data/dataset_store/phone_live_sample_*/
+
+runs/
+logs/
+wandb/

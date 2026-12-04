@@ -522,9 +522,9 @@ class DomainRandTests(unittest.TestCase):
             self.assertEqual(guard, 8)
             for received in env.env.received:
                 self.assertIn(received["action_card_slot"], range(5))
-                x, y = received["action_zone_xy"]
-                self.assertIn(x, range(12))
-                self.assertIn(y, range(8))
+                r, c = received["action_zone_xy"]
+                self.assertIn(r, range(8))
+                self.assertIn(c, range(12))
         self.assertEqual(steps, 400)
         print(f"50-episode rollout: episodes=50 steps={steps} crashes=0", flush=True)
 
