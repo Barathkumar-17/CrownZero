@@ -453,9 +453,6 @@ class SubmissionVerifier:
         model.cpu()
         model.eval()
         samples: list[float] = []
-        prev_threads = torch.get_num_threads() if hasattr(torch, "get_num_threads") else None
-        if hasattr(torch, "set_num_threads"):
-            torch.set_num_threads(1)
         try:
             with torch.inference_mode():
                 for _ in range(SubmissionVerifier.WARMUP_PASSES):
@@ -468,9 +465,6 @@ class SubmissionVerifier:
             raise
         except Exception as exc:
             raise AuditError(f"forward() failed during the latency check: {exc}") from exc
-        finally:
-            if prev_threads is not None and hasattr(torch, "set_num_threads"):
-                torch.set_num_threads(prev_threads)
         return SubmissionVerifier.percentile_95(samples)
 
     @staticmethod

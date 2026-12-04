@@ -108,7 +108,7 @@ def _p95_latency_ms(model: ClashRoyaleNet, passes: int = 100) -> float:
     import os
 
     prev_threads = torch.get_num_threads()
-    torch.set_num_threads(1)
+    torch.set_num_threads(min(4, os.cpu_count() or 1))
     spatial = torch.zeros((1, 56, 16, 12), dtype=torch.float32)
     gvec = torch.zeros((1, 20), dtype=torch.float32)
     samples: list[float] = []
