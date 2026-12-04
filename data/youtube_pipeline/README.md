@@ -22,3 +22,15 @@
 - vqCt2VNQ9GU, Vp1062UPptc, Tw35OXG8fGI (fewer than 6 locked cards seen)
 - ZbFyme6cQtM, nAerccojFQ4 (other decks)
 - umm76Z0tk7A (540p)
+
+## Other public datasets (extra data, not a replacement)
+These are plain data, not trained policies, so the Forbidden rule allows them. Never use anyone's trained gameplay policy or checkpoint (for example KataCR's policy weights).
+
+| Dataset | What it has | License | Fit with `state_schema.json` |
+|---|---|---|---|
+| Hugging Face `chrisrca/clash-royale-tv-replays` | TV Royale frames, about 10 fps, 540x960, all arenas, about 1.9 TB | MIT | Good for the perception side (unit grid, hand, elixir). No actions and no deck labels, so we must filter by deck and infer actions ourselves. |
+| Hugging Face `A1A2CV3/IL_Replay_1115` | About 156k top-ladder replays: card played, tile and time for both players, plus decks and results | Apache-2.0 | Maps to the action heads (card + zone). No frames or hand order, and top-ladder decks rarely match ours, so filter to replays with 6+ locked cards first. |
+| GitHub `wty-yy/KataCR` detection set | Labelled boxes for units, towers and elixir | MIT (detection data only) | Training data for the frame-to-state detector. Its replay set has no license and uses another deck; skip it. |
+| Kaggle battle-log dumps | Deck, trophies and result per match, millions of matches | Check each dataset's own license before use | No frames or actions. Useful only for win-rate stats of the locked deck. |
+
+Plan: keep the 26 YouTube videos as the locked-deck behaviour-cloning set, use the TV-replay frames and KataCR boxes to train the state extractor, and treat IL_Replay rows that pass the deck filter as extra action labels.
