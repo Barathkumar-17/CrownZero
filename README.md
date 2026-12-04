@@ -7,7 +7,7 @@ A compact deep learning agent, built from blank weights, that plays Clash Royale
 | | |
 |---|---|
 | Model | `ClashRoyaleNet` v2 (**1,742,593 parameters**, cap: 10,000,000) and `SpatialPolicyNet` (3,822,567 parameters) |
-| Inference | Laptop CPU, 2 decisions per second (`ClashRoyaleNet` v2 verified at **7.95 ms** CPU p95 across 500 passes) |
+| Inference | Laptop CPU, 2 decisions per second (CPU p95 budget: under 15 ms; see [Latency](#latency)) |
 | Shipped checkpoint | `stable_release/v4-frozen/` is untrained frontier-model init (`runs/v2_frontier_init.pt`), origin not confirmed. It is not a trained policy. |
 | Pretrained gameplay weights | None. Weights start random. |
 | External AI APIs | None, at training or inference time |
@@ -40,7 +40,7 @@ flowchart LR
     C --> E["vision/state_extractor.py<br/>frame to state (2 Hz)"]
     S["sim/league_env.py & sim/env_wrapper.py<br/>4x sub-stepped / RoyaleSim"] -. "1-click failover" .-> O
     E --> O["serve/orchestrator.py<br/>2 Hz loop + 150 ms FrameFallback"]
-    O -- "state, ws :8765" --> M["serve/policy_server.py<br/>ClashRoyaleNet v2 (7.95 ms p95)"]
+    O -- "state, ws :8765" --> M["serve/policy_server.py<br/>ClashRoyaleNet v2"]
     M -- "action, ws :8766" --> O
     O --> X["vision/adb_executor.py<br/>or scrcpy 38 ms drag"]
     X -- "taps / drag" --> P
@@ -66,7 +66,7 @@ Every message between processes follows `contracts/state_schema.json` (v1.1.0) a
 
 ## Architecture (`ClashRoyaleNet` v2)
 
-`ml/league_model.py` builds `ClashRoyaleNet` v2 (`variant="final"`, **1,742,593 parameters**, **7.95 ms** CPU p95 across 500 forward passes) from blank random weights. Every layer is pure PyTorch with standard `-1e9` legality masking.
+`ml/league_model.py` builds `ClashRoyaleNet` v2 (`variant="final"`, **1,742,593 parameters**, CPU p95 budget under 15 ms, see [Latency](#latency)) from blank random weights. Every layer is pure PyTorch with standard `-1e9` legality masking.
 
 ```mermaid
 flowchart TD
@@ -187,6 +187,10 @@ flowchart TD
     Curriculum --> Loss
 ```
 
+## Latency
+
+CPU p95 budget is under 15 ms across 500 forward passes (`audit/verify_submission.py`). Last recorded runs: 7.95 ms (earlier model revision, machine not recorded) and 16.43 ms (current model, machine not recorded, default threads, `audit/BENCHMARK_REPORT.md`). Latency depends on the machine and thread count, so re-measure on the demo laptop before quoting a number.
+
 ## Training
 
 - **Teammate recording pipeline.** See [docs/FRIEND_TRAINING_GUIDE.md](docs/FRIEND_TRAINING_GUIDE.md) for the copy-pasteable guide to training `ClashRoyaleNet` v2 from `.mp4`, `.mkv`, or `.mov` screen recordings using `scripts/train_from_recordings.py`.
@@ -219,7 +223,7 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 
 ## League training pipeline (Slices 0 to 6)
 
-A second, self-contained training stack trains `ClashRoyaleNet` v2 (CoordConv, 2-stage IMPALA stem, KataGo global-pool/SE residual blocks, weight-shared looped core, SimBa fusion, FiLM + cross-attention pointer zone head, and dual-gamma HL-Gauss critics, `1,742,593` parameters under the `10,000,000` cap, `7.95 ms` CPU p95 across 500 passes) with behavioural cloning, curriculum PPO, and multi-agent league self-play. Both the training stack and the live loop share `contracts/state_schema.json` version `1.1.0` and `contracts/validators.py`, and `serve/policy_server.py` loads frozen `ClashRoyaleNet` checkpoints directly.
+A second, self-contained training stack trains `ClashRoyaleNet` v2 (CoordConv, 2-stage IMPALA stem, KataGo global-pool/SE residual blocks, weight-shared looped core, SimBa fusion, FiLM + cross-attention pointer zone head, and dual-gamma HL-Gauss critics, `1,742,593` parameters under the `10,000,000` cap, CPU p95 budget under 15 ms) with behavioural cloning, curriculum PPO, and multi-agent league self-play. Both the training stack and the live loop share `contracts/state_schema.json` version `1.1.0` and `contracts/validators.py`, and `serve/policy_server.py` loads frozen `ClashRoyaleNet` checkpoints directly.
 
 The behavioural-cloning warm start of this stack learns from scripted teacher bots in the simulator (`generate_teacher_dataset` in `scripts/run_all_ablations.py`), not from recorded human matches. Recorded Training Camp matches feed the original stack's labelling (`data/state_action_inferrer.py`).
 
