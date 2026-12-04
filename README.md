@@ -24,17 +24,16 @@ flowchart LR
     M -- "action, ws :8766" --> O
     O --> X[vision/adb_executor.py<br/>legal check, then tap]
     X -- adb input tap --> P
-    O --> D[ui/dashboard<br/>heatmap, win probability]
-    M --> D
+    L[serve/league_orchestrator.py<br/>or serve/mock_publisher.py] -- "envelope, ws :8765" --> D[ui/dashboard<br/>heatmap, win probability]
     W[serve/watchdogs.py] -. restarts .-> O & M
 ```
 
 1. **See.** The phone screen streams over USB. The extractor reads the hand, the next card, elixir, the match timer and tower health. It turns them into the shared state: a `[14, 16, 12]` arena grid and a `[20]` global vector. Any value it cannot read reliably is listed as uncertain, never guessed.
 2. **Decide.** Twice a second, the policy picks one of 5 card choices (wait, or hand slot 1 to 4) and one of 96 arena zones (8 × 12). It also estimates the win probability and the enemy's elixir. Illegal moves are masked out before sampling.
 3. **Act.** The executor takes a fresh screenshot, checks the move is still legal, and taps the card and then the zone.
-4. **Show.** The dashboard draws the board, the policy's placement heatmap, the win probability and the top three plays it considered.
+4. **Show.** The dashboard (fed today by the league orchestrator, not this loop) draws the board, the policy's placement heatmap, the win probability and the top three plays it considered.
 
-The same loop runs on the phone or on the simulator. One flag switches between them, or the dashboard's toolbar can do it.
+The same loop runs on the phone or on the simulator. One flag switches between them. The dashboard is fed today by the league orchestrator (`serve/league_orchestrator.py`), not by this loop, so its toolbar switches the league orchestrator's source.
 
 ### Contract
 
@@ -75,7 +74,7 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 
 ## League training pipeline (Slices 0 to 6)
 
-A second, self-contained training stack trains `ClashRoyaleNet` (ResNet CNN + residual GRU + FiLM card-conditioned zone head, 888,521 parameters) with behavioural cloning and then curriculum PPO with league self-play. It lives next to the live loop under its own module names, so the two stacks do not clash. It uses its own copy of the schema, v1.0.0 (`stable_release/v4-frozen/state_schema.json`); the live loop uses `contracts/state_schema.json` v1.1.0.
+A second, self-contained training stack trains `ClashRoyaleNet` (ResNet CNN + residual GRU + FiLM card-conditioned zone head, 888,521 parameters) with behavioural cloning and then curriculum PPO with league self-play. It lives next to the live loop under its own module names, so the two stacks do not clash. Like the live loop, it loads `contracts/state_schema.json` v1.1.0; `stable_release/v4-frozen/state_schema.json` (v1.0.0) is only the frozen checkpoint's record.
 
 | Module | Contents |
 |---|---|
@@ -122,6 +121,12 @@ Run the loop against the simulator, each command in its own terminal:
 ```bash
 .venv/bin/python -m serve.orchestrator --source local_sim
 .venv/bin/python -m serve.policy_server
+```
+
+This loop does not feed the dashboard yet (it sends no `policy_to_executor_and_ui` envelope). To watch the dashboard, run the league orchestrator or `serve.mock_publisher` instead:
+
+```bash
+.venv/bin/python -m serve.league_orchestrator --source local_sim --checkpoint stable_release/v4-frozen/model.pt
 cd ui/dashboard && npm install && npm run dev
 ```
 
