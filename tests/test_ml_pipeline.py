@@ -25,7 +25,7 @@ from ml.league_model import (
     build_model,
     select_action,
 )
-from ml.train_bc import train_bc
+from ml.train_bc_league import train_bc
 from ml.train_ppo_league import train_ppo_league
 
 SCHEMA_PATH = REPO / "contracts" / "state_schema.json"
