@@ -43,7 +43,7 @@ class PhoneCapture:
 
     def _kill(self):  # only processes we started; the phone side exits when its pipe closes
         for p in self._procs:
-            p.terminate()
+            p.kill()  # not terminate(): ffmpeg ignores SIGTERM while blocked on a full pipe
             p.wait()
 
     def get(self, timeout=0.15):
