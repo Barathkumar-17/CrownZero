@@ -1,3 +1,5 @@
+import { zoneText } from "./feed.js";
+
 function clamp(n, lo, hi) {
   return Math.min(hi, Math.max(lo, n));
 }
@@ -88,9 +90,7 @@ export function Rail({ frame, history }) {
               <li key={`${play.card}-${i}`}>
                 <span className="rank">{i + 1}</span>
                 <span className="card-name">{play.card}</span>
-                <span className="zone">
-                  {Math.round(play.zone[0])}, {Math.round(play.zone[1])}
-                </span>
+                <span className="zone">{zoneText(play.zone)}</span>
                 <span className="prob">{Math.round(play.prob * 100)}%</span>
               </li>
             ))}

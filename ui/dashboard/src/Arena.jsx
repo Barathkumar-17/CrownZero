@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { zoneCenter, zoneText } from "./feed.js";
 
 const COLS = 12;
 const ROWS = 8;
@@ -31,10 +32,8 @@ function drawTower(ctx, x, y, king, ally) {
   ctx.restore();
 }
 
-function drawRank(ctx, x, y, cw, ch, label) {
-  if (x < 0 || y < 0 || x >= COLS || y >= ROWS) return;
-  const px = (x + 0.5) * cw;
-  const py = (y + 0.5) * ch;
+function drawRank(ctx, zone, cw, ch, label) {
+  const { x: px, y: py } = zoneCenter(zone, cw, ch);
   const rad = Math.min(cw, ch) * 0.22;
   ctx.beginPath();
   ctx.arc(px, py, rad, 0, Math.PI * 2);
@@ -50,10 +49,8 @@ function drawRank(ctx, x, y, cw, ch, label) {
   ctx.fillText(label, px, py + 0.5);
 }
 
-function drawChosen(ctx, x, y, cw, ch) {
-  if (x < 0 || y < 0 || x >= COLS || y >= ROWS) return;
-  const px = (x + 0.5) * cw;
-  const py = (y + 0.5) * ch;
+function drawChosen(ctx, zone, cw, ch) {
+  const { x: px, y: py } = zoneCenter(zone, cw, ch);
   ctx.beginPath();
   ctx.arc(px, py, Math.min(cw, ch) * 0.4, 0, Math.PI * 2);
   ctx.lineWidth = 2.5;
@@ -112,13 +109,14 @@ function paint(ctx, w, h, frame) {
   if (frame.spatial) drawUnits(ctx, cw, ch, frame.spatial);
 
   if (frame.heatmap) {
-    let max = 1;
+    // Tile probabilities share one total over 96 tiles, so scale to the hottest tile.
+    let max = 0;
     for (const row of frame.heatmap) {
       for (const v of row) if (v > max) max = v;
     }
     for (let r = 0; r < ROWS; r += 1) {
       for (let c = 0; c < COLS; c += 1) {
-        const t = Math.max(0, Math.min(1, frame.heatmap[r][c] / max));
+        const t = max > 0 ? Math.max(0, frame.heatmap[r][c] / max) : 0;
         if (t < 0.03) continue;
         ctx.fillStyle = heatColor(t);
         const pad = Math.min(cw, ch) * 0.08;
@@ -128,11 +126,11 @@ function paint(ctx, w, h, frame) {
   }
 
   if (frame.plays) {
-    frame.plays.forEach((play, i) => {
-      drawRank(ctx, play.zone[0], play.zone[1], cw, ch, String(i + 1));
-    });
+    for (let i = frame.plays.length - 1; i >= 0; i -= 1) {
+      drawRank(ctx, frame.plays[i].zone, cw, ch, String(i + 1)); // best play last, on top of any sharing its tile
+    }
   }
-  if (frame.zone) drawChosen(ctx, frame.zone[0], frame.zone[1], cw, ch);
+  if (frame.zone && frame.slot > 0) drawChosen(ctx, frame.zone, cw, ch);
 }
 
 const SPATIAL_ROWS = 16;
@@ -194,9 +192,7 @@ function slotName(slot) {
 function footerText(frame) {
   const parts = [];
   if (frame.zone && Number.isFinite(frame.slot)) {
-    parts.push(
-      `Chosen ${slotName(frame.slot)} · zone ${Math.round(frame.zone[0])}, ${Math.round(frame.zone[1])}`,
-    );
+    parts.push(`Chosen ${slotName(frame.slot)}${frame.slot > 0 ? ` · ${zoneText(frame.zone)}` : ""}`);
   }
   if (typeof frame.elixir === "number" && Number.isFinite(frame.elixir)) {
     parts.push(`Elixir ${(Math.max(0, Math.min(1, frame.elixir)) * 10).toFixed(1)}`);
@@ -227,7 +223,7 @@ export function Arena({ frame, source }) {
     drawCanvas(canvas, frame);
   }, [frame, source]);
 
-  const phone = source === "phone";
+  const phone = source === "usb_phone";
   return (
     <section className={phone ? "feed phone" : "feed sim"}>
       <div className="feed-head">

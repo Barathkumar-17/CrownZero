@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react";
-import { PolicyFeed } from "./feed.js";
+import { useEffect, useRef, useState } from "react";
+import { PolicyFeed, SOURCE_NAMES } from "./feed.js";
 import { Arena } from "./Arena.jsx";
 import { Rail, WinBar } from "./Rail.jsx";
 import { Learning } from "./Learning.jsx";
 
-const WS_URL = new URLSearchParams(window.location.search).get("ws") || "ws://127.0.0.1:8765";
+const params = new URLSearchParams(window.location.search);
+const STATE_URL = params.get("ws") || "ws://127.0.0.1:8765"; // orchestrator: states out, source switch in
+const ACTION_URL = params.get("actions") || "ws://127.0.0.1:8766"; // policy server
+const SILENT_MS = 3000;
 
 function statusText(status) {
   if (status.state === "live") return "Live";
@@ -17,7 +20,10 @@ function statusText(status) {
 export function App() {
   const [frame, setFrame] = useState(null);
   const [status, setStatus] = useState({ state: "connecting", attempt: 0, delay: 0 });
-  const [source, setSource] = useState("sim");
+  const [actionStatus, setActionStatus] = useState({ state: "connecting" });
+  const [wanted, setWanted] = useState(null); // asked for, not yet seen in a state
+  const [silent, setSilent] = useState(false);
+  const stateFeed = useRef(null);
   const [tab, setTab] = useState("battle");
   const [history, setHistory] = useState([]);
   const [count, setCount] = useState(0);
@@ -26,9 +32,22 @@ export function App() {
   useEffect(() => {
     const gaps = [];
     let last = 0;
-    const feed = new PolicyFeed(
-      WS_URL,
-      (next) => {
+    let quiet = null;
+    const listen = () => {
+      clearTimeout(quiet);
+      setSilent(false);
+      quiet = setTimeout(() => {
+        gaps.length = 0;
+        last = 0;
+        setHz(0);
+        setSilent(true);
+        setFrame(null); // never leave an old board up as if it were live
+      }, SILENT_MS);
+    };
+    const onFrame = (next) => {
+      if (next.source) {
+        listen();
+        setWanted((w) => (w === next.source ? null : w));
         const now = performance.now();
         if (last) {
           gaps.push(now - last);
@@ -38,40 +57,58 @@ export function App() {
         }
         last = now;
         setCount((n) => n + 1);
-        if (typeof next.inferenceMs === "number") {
-          setHistory((h) => (h.length >= 40 ? h.slice(-39) : h.slice()).concat(next.inferenceMs));
-        }
-        setFrame((prev) => ({ ...(prev || {}), ...next }));
-      },
-      setStatus,
-    );
-    feed.start();
-    return () => feed.stop();
+      }
+      if (typeof next.inferenceMs === "number") {
+        setHistory((h) => (h.length >= 40 ? h.slice(-39) : h.slice()).concat(next.inferenceMs));
+      }
+      setFrame((prev) => ({ ...(prev || {}), ...next }));
+    };
+    const states = new PolicyFeed(STATE_URL, onFrame, setStatus);
+    const actions = new PolicyFeed(ACTION_URL, onFrame, setActionStatus);
+    stateFeed.current = states;
+    listen();
+    states.start();
+    actions.start();
+    return () => {
+      clearTimeout(quiet);
+      states.stop();
+      actions.stop();
+    };
   }, []);
+
+  const source = (frame && frame.source) || null; // what the orchestrator says it is sending
+  const shown = source || wanted;
+
+  function switchTo(name) {
+    if (stateFeed.current && stateFeed.current.send({ source: name })) setWanted(name === source ? null : name);
+  }
+
+  let note = "";
+  if (status.state === "live") {
+    if (wanted) {
+      note = silent ? `No frames from ${SOURCE_NAMES[wanted]}. Check the orchestrator.` : `Switching to ${SOURCE_NAMES[wanted]}`;
+    } else if (silent) note = "No frames. Check the orchestrator.";
+    else if (actionStatus.state !== "live") note = "Policy server offline";
+  }
 
   return (
     <div className="app">
       <header className="toolbar">
         <div className="brand">Clash AI</div>
         <div className="seg" role="group" aria-label="Source">
-          <button
-            type="button"
-            data-source="sim"
-            className={source === "sim" ? "on" : ""}
-            aria-pressed={source === "sim"}
-            onClick={() => setSource("sim")}
-          >
-            Local Simulator
-          </button>
-          <button
-            type="button"
-            data-source="phone"
-            className={source === "phone" ? "on" : ""}
-            aria-pressed={source === "phone"}
-            onClick={() => setSource("phone")}
-          >
-            Live USB Phone
-          </button>
+          {Object.entries(SOURCE_NAMES).map(([name, label]) => (
+            <button
+              key={name}
+              type="button"
+              data-source={name}
+              className={source === name ? "on" : ""}
+              aria-pressed={source === name}
+              disabled={status.state !== "live"}
+              onClick={() => switchTo(name)}
+            >
+              {label}
+            </button>
+          ))}
         </div>
         <div className="seg" role="group" aria-label="View">
           <button
@@ -95,17 +132,18 @@ export function App() {
         </div>
         <div className="spacer" />
         <div className="status">
-          <span className={status.state === "live" ? "dot live" : "dot"} />
-          <span data-status={status.state}>{statusText(status)}</span>
+          <span className={status.state === "live" && !silent ? "dot live" : "dot"} />
+          <span data-status={status.state}>{status.state === "live" && silent ? "Connected" : statusText(status)}</span>
           <span data-hz={hz.toFixed(2)}>{status.state === "live" ? `${hz.toFixed(1)} Hz` : ""}</span>
           <span data-frames={count}>{count} frames</span>
-          <span className="endpoint">{WS_URL.replace("ws://", "")}</span>
+          <span className="endpoint">{STATE_URL.replace("ws://", "")}</span>
+          <span className="alert" role="status">{note}</span>
         </div>
       </header>
       <main className="stage">
         {tab === "battle" ? (
           <div className="battle">
-            <Arena frame={frame} source={source} />
+            <Arena frame={frame} source={shown} />
             <WinBar prob={frame ? frame.winProb : null} />
             <Rail frame={frame} history={history} />
           </div>

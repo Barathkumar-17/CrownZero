@@ -1,22 +1,25 @@
 # Dashboard
 
-Read-only view of the match stream. React and Vite. Charts are drawn in the page. No font or script is loaded from a CDN.
+View of the match stream, with a source switch. React and Vite. Charts are drawn in the page. No font or script is loaded from a CDN.
 
-The page connects to `ws://127.0.0.1:8765` and only reads. If the socket closes, it waits and retries. It never sends a message. A slow paint keeps the newest frame and drops the rest, so a stuck page does not stall the sender.
+The page reads states from the orchestrator on `ws://127.0.0.1:8765` and actions from the policy server on `ws://127.0.0.1:8766`. `?ws=` and `?actions=` override them. If a socket closes, it waits and retries. The only message it sends is the source switch. A slow paint keeps the newest frame and drops the rest, so a stuck page does not stall the sender.
 
 `python -m contracts.validators --mock-publish` sends `vision_to_policy` frames at 2 Hz. The board is 8×12. Each cell folds two rows of the `[14, 16, 12]` grid. Light marks are ally units. Blue marks are enemy units. The number under the board is elixir from the global vector.
 
-A `policy_to_executor_and_ui` message on the same socket fills the rest. `heatmap_8x12` is 8 rows by 12 columns and is drawn over the board. `action_zone_xy` and each play `zone` are `[column, row]`. The right side shows win probability, estimated enemy elixir, the top 3 plays, and inference latency in milliseconds. The mock publisher does not send those fields.
+A `policy_to_executor_and_ui` message fills the rest. Schema 1.0.0 and 1.1.0 are accepted. `heatmap_8x12` is 8 rows by 12 columns and is drawn over the board, scaled to its hottest tile. `action_zone_xy` and each play `zone` are `[row, col]`, row 0 at the enemy end. The right side shows win probability, estimated enemy elixir, the top 3 plays, and inference latency in milliseconds. The mock publisher does not send those fields.
 
-The toolbar switches the board between the simulator view and a phone frame. Both views use the same stream. The stream has no pixels. Proof of Learning reads `public/learning/metrics.json` (or a JSON file you pick) and plays Epoch 1 and Final side by side.
+The toolbar asks the orchestrator for the simulator or the phone by sending `{"source": "local_sim"}` or `{"source": "usb_phone"}`. A button lights up only once states from that source arrive. After 3 s without states the board clears and the toolbar says so. The stream has no pixels. Proof of Learning reads `public/learning/metrics.json` (or a JSON file you pick) and plays Epoch 1 and Final side by side.
 
 ## Run
 
 From the repo root:
 
 ```bash
-python -m contracts.validators --mock-publish
+python -m serve.orchestrator --source local_sim
+python -m serve.policy_server --model policy.pt
 ```
+
+`python -m contracts.validators --mock-publish` can stand in for the orchestrator, but it cannot switch source.
 
 From `ui/dashboard`:
 
@@ -27,7 +30,7 @@ npm run dev
 
 Open http://127.0.0.1:5173.
 
-`npm run build` writes a local `dist/`.
+`npm run build` writes a local `dist/`. `npm test` checks the message parsing.
 
 ## Proof of Learning
 

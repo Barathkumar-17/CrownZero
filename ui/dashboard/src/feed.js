@@ -1,4 +1,26 @@
-// Read-only socket. A slow paint keeps the newest message and drops the rest.
+export const SOURCE_NAMES = { local_sim: "Local Simulator", usb_phone: "Live USB Phone" };
+
+const VERSIONS = ["1.0.0", "1.1.0"];
+const ROWS = 8;
+const COLS = 12;
+
+// Contract zones are [row, col]. Row 0 is the enemy end and is drawn at the top.
+export function zoneCenter([row, col], cw, ch) {
+  return { x: (col + 0.5) * cw, y: (row + 0.5) * ch };
+}
+
+export function zoneText([row, col]) {
+  return `row ${row}, col ${col}`;
+}
+
+function parseZone(value) {
+  if (!Array.isArray(value) || value.length !== 2) return null;
+  const [row, col] = value;
+  if (!Number.isInteger(row) || !Number.isInteger(col)) return null;
+  return row >= 0 && row < ROWS && col >= 0 && col < COLS ? [row, col] : null;
+}
+
+// One socket. A slow paint keeps the newest message and drops the rest.
 export class PolicyFeed {
   constructor(url, onFrame, onStatus) {
     this.url = url;
@@ -29,6 +51,12 @@ export class PolicyFeed {
     ws.onerror = null;
     ws.onclose = null;
     ws.close();
+  }
+
+  send(message) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify(message));
+    return true;
   }
 
   connect() {
@@ -90,14 +118,14 @@ function asNumber(value) {
   return Number.isFinite(n) ? n : null;
 }
 
-function parseMessage(raw) {
+export function parseMessage(raw) {
   let msg;
   try {
     msg = JSON.parse(raw);
   } catch {
     return null;
   }
-  if (!msg || msg.schema_version !== "1.0.0") return null;
+  if (!msg || !VERSIONS.includes(msg.schema_version)) return null;
   if (msg.heatmap_8x12 != null) return parsePolicyMessage(msg);
   if (typeof msg.spatial_grid_b64 === "string") return parseVisionMessage(msg);
   return null;
@@ -158,21 +186,17 @@ function parsePolicyMessage(msg) {
     heatmap.push(out);
   }
 
-  if (!Array.isArray(msg.action_zone_xy) || msg.action_zone_xy.length < 2) return null;
-  const x = asNumber(msg.action_zone_xy[0]);
-  const y = asNumber(msg.action_zone_xy[1]);
-  if (x == null || y == null) return null;
+  const zone = parseZone(msg.action_zone_xy);
+  if (!zone) return null;
 
   if (!Array.isArray(msg.top3_plays)) return null;
   const plays = [];
   for (const play of msg.top3_plays.slice(0, 3)) {
     if (!play || typeof play.card !== "string") return null;
-    if (!Array.isArray(play.zone) || play.zone.length < 2) return null;
-    const px = asNumber(play.zone[0]);
-    const py = asNumber(play.zone[1]);
+    const playZone = parseZone(play.zone);
     const prob = asNumber(play.prob);
-    if (px == null || py == null || prob == null) return null;
-    plays.push({ card: play.card, zone: [px, py], prob });
+    if (!playZone || prob == null) return null;
+    plays.push({ card: play.card, zone: playZone, prob });
   }
 
   const winProb = asNumber(msg.win_prob);
@@ -187,7 +211,7 @@ function parsePolicyMessage(msg) {
   return {
     timestamp,
     slot,
-    zone: [x, y],
+    zone,
     heatmap,
     plays,
     winProb,

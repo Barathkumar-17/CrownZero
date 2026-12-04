@@ -19,6 +19,7 @@ html, body, #root { height: 100%; margin: 0; }
 body { background: var(--bg); color: var(--text); }
 button, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
+button:disabled { cursor: default; opacity: 0.6; }
 button:focus-visible { outline: 2px solid #8eb4d4; outline-offset: -2px; }
 
 .app {
@@ -72,6 +73,7 @@ button:focus-visible { outline: 2px solid #8eb4d4; outline-offset: -2px; }
   background: var(--warn);
 }
 .dot.live { background: var(--ok); }
+.status .alert { color: var(--warn); }
 
 .stage { min-height: 0; height: 100%; }
 
@@ -345,5 +347,8 @@ button:focus-visible { outline: 2px solid #8eb4d4; outline-offset: -2px; }
   .battle { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 16px auto; }
   .eval { flex-direction: row; height: 16px; }
   .charts, .clips { grid-template-columns: 1fr; }
-  .toolbar { flex-wrap: wrap; }
+  .toolbar, .status { flex-wrap: wrap; }
+  .status > span { white-space: nowrap; }
+  .status .alert { white-space: normal; }
+  .dot { flex: none; }
 }
