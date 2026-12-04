@@ -1,0 +1,4 @@
+__pycache__/
+# raw captures show the player account
+vision/debug/
+data/dataset_store/
