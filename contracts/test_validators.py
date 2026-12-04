@@ -610,3 +610,22 @@ def test_supervisor_start_twice_does_not_duplicate_children(tmp_path, monkeypatc
                 p.kill()
                 p.wait(timeout=5)
     assert all(p.poll() is not None for p in spawned)
+
+
+@pytest.mark.parametrize("mock", [False, True])
+def test_watchdog_supervises_serve_modules_not_vision_scripts(monkeypatch, tmp_path, mock):
+    from serve import watchdogs
+
+    seen = {}
+
+    class CapturingSupervisor(watchdogs.Supervisor):
+        def run(self):  # record the children instead of spawning them
+            seen.update({n: c.argv for n, c in self.children.items()})
+
+    monkeypatch.setattr(watchdogs, "Supervisor", CapturingSupervisor)
+    watchdogs.main(["--log-dir", str(tmp_path)] + (["--mock-vision"] if mock else []))
+    modules = {n: argv[argv.index("-m") + 1] for n, argv in seen.items()}
+    expected = {"policy_server": "serve.policy_server"}
+    expected.update({"mock_vision": "contracts.validators"} if mock else {"orchestrator": "serve.orchestrator"})
+    assert modules == expected
+    assert not any(m.startswith("vision.") for m in modules.values())
