@@ -35,7 +35,7 @@ Note: the checkpoint in `stable_release/v4-frozen/` is untrained frontier-model 
 
 ## 10 tough judge Q&A defenses
 
-### 1. How do we know your checkpoint was really trained from blank weights and not downloaded?
+### 1. How do we know your model starts from blank weights and nothing pretrained is loaded?
 `audit/verify_submission.py` checks this in two ways. First, its AST scanner inspects every Python and config file under `ml/` and `serve/` for `pretrained=True`, `from_pretrained`, `weights=`, `torch.hub.load`, and model download URLs. Second, it calls `ml.league_model.build_model()` to instantiate fresh random weights and runs a 60-second gradient descent check on CPU, verifying that training loss drops strictly below its starting value. We also log all four ablation curves from step zero and freeze `stable_release/v4-frozen/manifest.json` with the git SHA and SHA-256 hash of `model.pt`.
 
 ### 2. Is your `-1e9` action mask secretly a hardcoded gameplay heuristic?
