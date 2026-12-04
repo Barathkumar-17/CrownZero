@@ -97,6 +97,8 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 
 A second, self-contained training stack trains `ClashRoyaleNet` v2 (ResNet CNN, residual GRU, and FiLM card-conditioned zone head, `1,742,593` parameters under the `10,000,000` cap, `7.95 ms` CPU p95 across 500 passes) with behavioural cloning and curriculum PPO with league self-play. Both the training stack and the live loop share `contracts/state_schema.json` version `1.1.0` and `contracts/validators.py`, and `serve/policy_server.py` loads frozen `ClashRoyaleNet` checkpoints directly.
 
+The behavioural-cloning warm start of this stack learns from scripted teacher bots in the simulator (`generate_teacher_dataset` in `scripts/run_all_ablations.py`), not from recorded human matches. Recorded Training Camp matches feed the original stack's labelling (`data/state_action_inferrer.py`).
+
 | Module | Contents |
 |---|---|
 | `ml/league_model.py` | `ClashRoyaleNet` v2 and its three ablation variants (`sparse_mlp`, `spatial_cnn`, `final`) |
