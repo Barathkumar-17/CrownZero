@@ -1,221 +1,134 @@
-export const SOURCE_NAMES = { local_sim: "Local Simulator", usb_phone: "Live USB Phone" };
+import { useEffect, useRef, useState } from 'react'
 
-const VERSIONS = ["1.0.0", "1.1.0"];
-const ROWS = 8;
-const COLS = 12;
+/* Read-only client for the Policy Server broadcast (contracts/state_schema.json,
+   runtime_message_contract). It never writes game state and never waits on the
+   server: if the socket drops we keep the last frame on screen and retry. */
 
-// Contract zones are [row, col]. Row 0 is the enemy end and is drawn at the top.
-export function zoneCenter([row, col], cw, ch) {
-  return { x: (col + 0.5) * cw, y: (row + 0.5) * ch };
+export const DECK = [
+  { id: 0, key: 'knight', name: 'Knight', cost: 3 },
+  { id: 1, key: 'archers', name: 'Archers', cost: 3 },
+  { id: 2, key: 'giant', name: 'Giant', cost: 5 },
+  { id: 3, key: 'musketeer', name: 'Musketeer', cost: 4 },
+  { id: 4, key: 'valkyrie', name: 'Valkyrie', cost: 4 },
+  { id: 5, key: 'minions', name: 'Minions', cost: 3 },
+  { id: 6, key: 'fireball', name: 'Fireball', cost: 4 },
+  { id: 7, key: 'arrows', name: 'Arrows', cost: 3 },
+]
+const BY_NAME = Object.fromEntries(DECK.map((c) => [c.key, c]))
+export const cardByName = (n) => BY_NAME[String(n).toLowerCase()] || { key: null, name: String(n), cost: 0 }
+
+export const SPATIAL = { c: 14, h: 16, w: 12 }
+// channel -> troop art (tank, swarm, ranged, air, building-targeter); buildings (5 / 11) are drawn by the tower layer
+const CH_TROOP = ['knight', 'archers', 'musketeer', 'minions', 'giant']
+const CH_KIND = [0, 1, 2, 3, 4, null, 0, 1, 2, 3, 4, null]
+
+function b64ToFloat32(b64) {
+  const bin = atob(b64)
+  const buf = new ArrayBuffer(bin.length)
+  const u8 = new Uint8Array(buf)
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i)
+  return new Float32Array(buf)
 }
 
-export function zoneText([row, col]) {
-  return `row ${row}, col ${col}`;
+// grid tower cells in the mock/extractor: enemy L, R, king then ally L, R, king
+const TOWER_CELLS = { eL: [1, 2], eR: [1, 9], eK: [0, 5], aL: [14, 2], aR: [14, 9], aK: [15, 5] }
+
+export function decodeBoard(vision) {
+  const out = { units: [], towers: null }
+  if (!vision?.spatial_grid_b64) return out
+  let g
+  try { g = b64ToFloat32(vision.spatial_grid_b64) } catch { return out }
+  if (g.length !== SPATIAL.c * SPATIAL.h * SPATIAL.w) return out
+  const at = (ch, r, c) => g[(ch * SPATIAL.h + r) * SPATIAL.w + c]
+  for (let ch = 0; ch < 12; ch++) {
+    const kind = CH_KIND[ch]
+    if (kind === null) continue
+    for (let r = 0; r < SPATIAL.h; r++)
+      for (let c = 0; c < SPATIAL.w; c++) {
+        const hp = at(ch, r, c)
+        if (hp > 0.001) out.units.push({ id: `${ch}-${r}-${c}`, x: (c + 0.5) * 10, y: (r + 0.5) * 10, team: ch < 6 ? 'a' : 'e', key: CH_TROOP[kind], hp })
+      }
+  }
+  out.towers = Object.fromEntries(Object.entries(TOWER_CELLS).map(([k, [r, c]]) => [k, at(12, r, c)]))
+  return out
 }
 
-function parseZone(value) {
-  if (!Array.isArray(value) || value.length !== 2) return null;
-  const [row, col] = value;
-  if (!Number.isInteger(row) || !Number.isInteger(col)) return null;
-  return row >= 0 && row < ROWS && col >= 0 && col < COLS ? [row, col] : null;
+const DEFAULT_URL = 'ws://127.0.0.1:8765'
+export function feedUrl() {
+  const q = new URLSearchParams(location.search).get('ws')
+  return q || DEFAULT_URL
 }
 
-// One socket. A slow paint keeps the newest message and drops the rest.
-export class PolicyFeed {
-  constructor(url, onFrame, onStatus) {
-    this.url = url;
-    this.onFrame = onFrame;
-    this.onStatus = onStatus;
-    this.attempt = 0;
-    this.ws = null;
-    this.timer = null;
-    this.stopped = false;
-    this.latest = null;
-    this.armed = false;
-  }
+export function useFeed() {
+  const [frame, setFrame] = useState(null) // { policy, vision, board, at }
+  const [status, setStatus] = useState('connecting') // connecting | live | stale | offline
+  const [lat, setLat] = useState([])
+  const [hist, setHist] = useState({ win: [], mine: [], enemy: [], log: [] })
+  const [hz, setHz] = useState(0)
+  const [frames, setFrames] = useState(0)
+  const sock = useRef(null)
+  const last = useRef(0)
+  const stamps = useRef([])
 
-  start() {
-    this.stopped = false;
-    this.connect();
-  }
+  useEffect(() => {
+    let alive = true
+    let timer = null
+    let attempt = 0
+    const open = () => {
+      if (!alive) return
+      let ws
+      try { ws = new WebSocket(feedUrl()) } catch { timer = setTimeout(open, 1500); return }
+      sock.current = ws
+      ws.onopen = () => { attempt = 0; setStatus('stale') }
+      ws.onmessage = (ev) => {
+        let msg
+        try { msg = JSON.parse(ev.data) } catch { return }
+        const policy = msg.policy_to_executor_and_ui
+        if (!policy) return
+        const now = performance.now()
+        last.current = now
+        stamps.current = [...stamps.current.filter((t) => now - t < 4000), now]
+        const board = decodeBoard(msg.vision_to_policy)
+        setFrame({ policy, vision: msg.vision_to_policy, board, at: now })
+        setLat((h) => [...h.slice(-59), Number(policy.inference_ms) || 0])
+        const g = msg.vision_to_policy?.global_vector
+        setHist((h) => {
+          const log = policy.action_card_slot > 0 && (!h.log.length || h.log[0].t !== policy.timestamp_ms)
+            ? [{ t: policy.timestamp_ms, slot: policy.action_card_slot, zone: policy.action_zone_xy, card: g ? DECK[g[3 + policy.action_card_slot]]?.name : null }, ...h.log].slice(0, 8)
+            : h.log
+          return {
+            win: [...h.win.slice(-59), policy.win_prob],
+            mine: [...h.mine.slice(-59), g ? g[0] * 10 : 0],
+            enemy: [...h.enemy.slice(-59), policy.est_enemy_elixir],
+            log,
+          }
+        })
+        setFrames((n) => n + 1)
+        setStatus('live')
+      }
+      ws.onclose = () => {
+        if (!alive) return
+        setStatus('offline')
+        attempt += 1
+        timer = setTimeout(open, Math.min(4000, 400 * attempt))
+      }
+      ws.onerror = () => { try { ws.close() } catch { /* ignore */ } }
+    }
+    open()
+    const watch = setInterval(() => {
+      const now = performance.now()
+      if (last.current && now - last.current > 2500) setStatus((s) => (s === 'live' ? 'stale' : s))
+      const n = stamps.current.filter((t) => now - t < 4000).length
+      setHz(n / 4)
+    }, 500)
+    return () => { alive = false; clearTimeout(timer); clearInterval(watch); try { sock.current?.close() } catch { /* ignore */ } }
+  }, [])
 
-  stop() {
-    this.stopped = true;
-    clearTimeout(this.timer);
-    this.timer = null;
-    const ws = this.ws;
-    this.ws = null;
-    if (!ws) return;
-    ws.onopen = null;
-    ws.onmessage = null;
-    ws.onerror = null;
-    ws.onclose = null;
-    ws.close();
-  }
-
-  send(message) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
-    this.ws.send(JSON.stringify(message));
-    return true;
-  }
-
-  connect() {
-    if (this.stopped) return;
-    this.onStatus({ state: "connecting", attempt: this.attempt, delay: 0 });
-    let ws;
+  // fire-and-forget: tells the policy side which source to read. Never awaited.
+  const requestSource = (source) => {
     try {
-      ws = new WebSocket(this.url);
-    } catch {
-      this.backoff();
-      return;
-    }
-    this.ws = ws;
-    ws.onopen = () => {
-      if (this.ws !== ws) return;
-      this.attempt = 0;
-      this.onStatus({ state: "live", attempt: 0, delay: 0 });
-    };
-    ws.onmessage = (ev) => {
-      if (this.ws !== ws) return;
-      this.latest = ev.data;
-      if (this.armed) return;
-      this.armed = true;
-      requestAnimationFrame(() => this.flush());
-    };
-    ws.onerror = () => {};
-    ws.onclose = () => {
-      if (this.stopped || this.ws !== ws) return;
-      this.ws = null;
-      this.backoff();
-    };
+      if (sock.current?.readyState === WebSocket.OPEN) sock.current.send(JSON.stringify({ type: 'set_source', source }))
+    } catch { /* ignore */ }
   }
-
-  flush() {
-    this.armed = false;
-    const raw = this.latest;
-    this.latest = null;
-    if (raw != null) {
-      const frame = parseMessage(raw);
-      if (frame) this.onFrame(frame);
-    }
-    if (this.latest != null && !this.stopped) {
-      this.armed = true;
-      requestAnimationFrame(() => this.flush());
-    }
-  }
-
-  backoff() {
-    if (this.stopped) return;
-    const delay = Math.min(8000, 250 * 2 ** this.attempt);
-    this.attempt += 1;
-    this.onStatus({ state: "reconnecting", attempt: this.attempt, delay });
-    this.timer = setTimeout(() => this.connect(), delay);
-  }
-}
-
-function asNumber(value) {
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
-}
-
-export function parseMessage(raw) {
-  let msg;
-  try {
-    msg = JSON.parse(raw);
-  } catch {
-    return null;
-  }
-  if (!msg || !VERSIONS.includes(msg.schema_version)) return null;
-  if (msg.heatmap_8x12 != null) return parsePolicyMessage(msg);
-  if (typeof msg.spatial_grid_b64 === "string") return parseVisionMessage(msg);
-  return null;
-}
-
-const SPATIAL_COUNT = 14 * 16 * 12;
-
-function decodeF32(b64, count) {
-  if (typeof b64 !== "string") return null;
-  let bin;
-  try {
-    bin = atob(b64);
-  } catch {
-    return null;
-  }
-  if (bin.length !== count * 4) return null;
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
-  const view = new DataView(bytes.buffer);
-  const out = new Float32Array(count);
-  for (let i = 0; i < count; i += 1) {
-    const n = view.getFloat32(i * 4, true);
-    if (!Number.isFinite(n)) return null;
-    out[i] = n;
-  }
-  return out;
-}
-
-function parseVisionMessage(msg) {
-  const timestamp = asNumber(msg.timestamp_ms);
-  if (timestamp == null) return null;
-  if (msg.source !== "usb_phone" && msg.source !== "local_sim") return null;
-  if (!Array.isArray(msg.global_vector) || msg.global_vector.length !== 20) return null;
-  let elixir = null;
-  for (let i = 0; i < msg.global_vector.length; i += 1) {
-    const n = asNumber(msg.global_vector[i]);
-    if (n == null) return null;
-    if (i === 0) elixir = n;
-  }
-  const spatial = decodeF32(msg.spatial_grid_b64, SPATIAL_COUNT);
-  if (!spatial || elixir == null) return null;
-  return { timestamp, source: msg.source, spatial, elixir };
-}
-
-function parsePolicyMessage(msg) {
-  const heat = msg.heatmap_8x12;
-  if (!Array.isArray(heat) || heat.length !== 8) return null;
-  const heatmap = [];
-  for (let r = 0; r < 8; r += 1) {
-    const row = heat[r];
-    if (!Array.isArray(row) || row.length !== 12) return null;
-    const out = new Array(12);
-    for (let c = 0; c < 12; c += 1) {
-      const n = asNumber(row[c]);
-      if (n == null) return null;
-      out[c] = n;
-    }
-    heatmap.push(out);
-  }
-
-  const zone = parseZone(msg.action_zone_xy);
-  if (!zone) return null;
-
-  if (!Array.isArray(msg.top3_plays)) return null;
-  const plays = [];
-  for (const play of msg.top3_plays.slice(0, 3)) {
-    if (!play || typeof play.card !== "string") return null;
-    const playZone = parseZone(play.zone);
-    const prob = asNumber(play.prob);
-    if (!playZone || prob == null) return null;
-    plays.push({ card: play.card, zone: playZone, prob });
-  }
-
-  const winProb = asNumber(msg.win_prob);
-  const enemyElixir = asNumber(msg.est_enemy_elixir);
-  const inferenceMs = asNumber(msg.inference_ms);
-  const slot = asNumber(msg.action_card_slot);
-  const timestamp = asNumber(msg.timestamp_ms);
-  if (winProb == null || enemyElixir == null || inferenceMs == null || slot == null || timestamp == null) {
-    return null;
-  }
-
-  return {
-    timestamp,
-    slot,
-    zone,
-    heatmap,
-    plays,
-    winProb,
-    enemyElixir,
-    inferenceMs,
-  };
+  return { frame, status, lat, hist, hz, frames, requestSource }
 }
