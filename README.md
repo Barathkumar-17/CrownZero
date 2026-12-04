@@ -27,7 +27,7 @@ pip install -r requirements.txt
 python scripts/run_demo.py
 ```
 
-Open http://127.0.0.1:8080 (the script opens it for you). Ctrl+C stops everything. The demo plays `stable_release/v4-frozen/model.pt`. That is a quick test run (256 logged steps per ablation), not a trained policy, so expect weak play. `python scripts/run_demo.py --check` only checks that the files are in place.
+Open http://127.0.0.1:8080 (the script opens it for you). Ctrl+C stops everything. The demo plays `stable_release/v4-frozen/model.pt`. That is untrained frontier-model initial weights (runs/v2_frontier_init.pt), 1,725,625 params, origin not yet confirmed, not a trained policy, so expect weak play. `python scripts/run_demo.py --check` only checks that the files are in place.
 
 On macOS the pinned `torch==...+cpu` build is not published. If `pip install` fails there, install `torch` from PyPI first, then the other lines of `requirements.txt`.
 
@@ -91,7 +91,7 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 
 - **Done:** the full loop (phone capture, state extraction, policy server, tap executor, dashboard, watchdogs), the simulator environment, the scripted opponents, the data labelling and the model.
 - **In progress:** training the policy, and reading troop types from the phone. The live state does not yet carry troop positions, so the troop channels of the grid are empty on the phone. The simulator fills them.
-- The dashboard's *Proof of Learning* panel shows real logged curves from the league stack's fast run below. That run is a quick test of the pipeline, not a trained model: each ablation logged 256 steps (the configs set `total_steps: 500000`), over 1 to 5 evaluation episodes.
+- The dashboard's *Proof of Learning* panel shows real logged curves from the league stack's fast run below. Those curves come from an earlier quick test of the pipeline on the old simulator, not a trained model: each ablation logged 256 steps over 1 to 5 evaluation episodes.
 
 ## League training pipeline (Slices 0 to 6)
 
@@ -187,11 +187,11 @@ The repository holds two stacks that share `vision/`, `contracts/` and `data/`. 
 
 | | League stack (submission) | Original stack (earlier, kept for the phone loop) |
 |---|---|---|
-| Model | `ml/league_model.py`, ClashRoyaleNet, 888,521 parameters | `ml/model.py`, SpatialPolicyNet, 3,822,567 parameters |
+| Model | `ml/league_model.py`, ClashRoyaleNet, 1,725,625 parameters | `ml/model.py`, SpatialPolicyNet, 3,822,567 parameters |
 | Training | `ml/train_bc_league.py`, `ml/train_ppo_league.py`, `ml/finetune_live.py` | `ml/train_bc.py`, `ml/train_ppo.py` |
 | Simulator | `sim/league_env.py`, `sim/league_opponents.py`, `sim/league_domain_rand.py` | `sim/env_wrapper.py` (RoyaleSim), `sim/scripted_opponents.py` |
 | Serving | `serve/league_orchestrator.py`, `serve/league_policy_server.py`, `serve/league_watchdogs.py` | `serve/orchestrator.py`, `serve/policy_server.py`, `serve/watchdogs.py` |
-| Checkpoints | `stable_release/v4-frozen/` (quick test run, not trained) | `checkpoints/` |
+| Checkpoints | `stable_release/v4-frozen/` (untrained frontier-model initial weights (runs/v2_frontier_init.pt), 1,725,625 params, origin not yet confirmed, not trained) | `checkpoints/` |
 | Dashboard feed | Yes, `serve/league_orchestrator.py` and `serve/mock_publisher.py` | No |
 | One command | `python scripts/run_demo.py` | The commands in [Quick start](#quick-start) |
 

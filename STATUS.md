@@ -43,7 +43,7 @@ This document tracks engineering completion across Slices 0 through 6 of `docs/A
 ### Slice 4: Sim-to-real calibration and hard freeze (Hours 16 to 18)
 - `ml/finetune_live.py` calibrates a trained `.pt` checkpoint on real `states.npz` USB captures from `vision/state_extractor.py`.
 - `scripts/freeze_release.py` writes an immutable snapshot under `stable_release/<tag>/` containing `model.pt`, `config.yaml`, `state_schema.json`, and `manifest.json` (git SHA, SHA-256 checksums, UTC timestamp, and parameter count), refusing overwrites without `--force`.
-- `stable_release/v4-frozen/` currently holds the checkpoint from the fast ablation run: a quick test run of 256 logged steps per ablation (configs set `total_steps: 500000`), not a trained policy.
+- `stable_release/v4-frozen/` currently holds untrained frontier-model initial weights (runs/v2_frontier_init.pt), 1,725,625 params, origin not yet confirmed. It is not a trained policy.
 - Remaining live task: record 10 USB phone matches, run `ml/finetune_live.py`, and freeze `stable_release/v4-frozen/`.
 
 ### Slice 5: Endurance stress test and audit gate (Hours 18 to 22)
