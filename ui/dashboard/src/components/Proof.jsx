@@ -32,6 +32,16 @@ function Curve({ id, title, color, data }) {
   )
 }
 
+/* scripts/run_all_ablations.py writes learning/metrics.json as { runs: [{ name, loss, reward, win_rate }] },
+   one value per evaluation. Show the last run (the final league ablation). */
+function fromRuns(j) {
+  const run = j?.runs?.[j.runs.length - 1]
+  if (!run) return null
+  const pts = (a) => (a || []).map((v, i) => [i, v])
+  return { name: run.name, loss: pts(run.loss), reward: pts(run.reward), win_rate: pts(run.win_rate),
+    clips: { epoch1: 'learning/epoch1.mp4', final: 'learning/final.mp4' } }
+}
+
 function Clips({ clips }) {
   const a = useRef(null), b = useRef(null)
   const [playing, setPlaying] = useState(false)
@@ -66,12 +76,13 @@ export default function Proof() {
   const [m, setM] = useState(undefined)
   useEffect(() => {
     let live = true
-    fetch(asset('proof/metrics.json'), { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((j) => live && setM(j)).catch(() => live && setM(null))
+    const get = (u) => fetch(asset(u), { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null))
+    get('learning/metrics.json').then((j) => fromRuns(j) || get('proof/metrics.json')).then((j) => live && setM(j)).catch(() => live && setM(null))
     return () => { live = false }
   }, [])
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--pane-gap)', padding: '4px 28px 48px', maxWidth: 960, margin: '0 auto' }}>
-      {m === null && <div className="lvl3 t-data" style={{ color: 'var(--text-tertiary)' }}>No training metrics found. Export W&amp;B runs to <code>ui/dashboard/proof/metrics.json</code> and the two clips beside it.</div>}
+      {m === null && <div className="lvl3 t-data" style={{ color: 'var(--text-tertiary)' }}>No training metrics found. Run <code>scripts/run_all_ablations.py</code> to write <code>ui/dashboard/public/learning/metrics.json</code>.</div>}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 'var(--pane-gap)' }}>
         {CURVES.map(([id, title, color]) => <Curve key={id} id={id} title={title} color={color} data={m?.[id]} />)}
       </div>
