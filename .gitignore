@@ -8,3 +8,15 @@ data/dataset_store/phone_live_sample_*/
 .venv/
 node_modules/
 dist/
+
+# secrets and local environments
+.env
+*.log
+venv/
+
+# bulk data stays out of git (main ignores data/dataset_store/ entirely); dev keeps the
+# small curated phone_states/ samples and the .gitkeep placeholders tracked
+data/dataset_store/human_matches/*
+data/dataset_store/processed/*
+data/dataset_store/yt_frames/*
+!data/dataset_store/*/.gitkeep
