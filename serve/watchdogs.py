@@ -255,6 +255,14 @@ def main(argv: list[str] | None = None) -> None:
     if args.only:
         children = {k: v for k, v in children.items() if k in args.only}
 
+    if children.get("policy_server") == DEFAULT_CHILDREN["policy_server"]:
+        model = Path(os.environ.get("POLICY_MODEL", REPO_ROOT / "stable_release/policy.pt"))
+        if not model.is_file():
+            sys.exit(
+                f"[watchdogs] policy model not found: {model}\n"
+                "Export a blank-weight model first (README, Quick start), or set POLICY_MODEL to a TorchScript .pt."
+            )
+
     sup = Supervisor(children, log_dir=args.log_dir)
 
     # SIGTERM (and SIGBREAK / Ctrl+Break on Windows) end the run loop cleanly;
