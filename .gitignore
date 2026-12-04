@@ -1,7 +1,7 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-logs/
+/logs/
 # raw captures show the player account
 vision/debug/
 data/dataset_store/phone_live_sample_*/
@@ -20,3 +20,7 @@ data/dataset_store/human_matches/*
 data/dataset_store/processed/*
 data/dataset_store/yt_frames/*
 !data/dataset_store/*/.gitkeep
+
+# training outputs (audit/logs/ stays tracked: /logs/ above is anchored to the root)
+runs/
+wandb/
