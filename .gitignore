@@ -8,6 +8,9 @@ data/dataset_store/phone_live_sample_*/
 .venv/
 node_modules/
 dist/
+# the pre-built offline dashboard bundle is committed on purpose
+!ui/dashboard/dist/
+!ui/dashboard/dist/**
 
 # secrets and local environments
 .env

@@ -1646,6 +1646,9 @@ def train_ppo_league(
 
         try:
             for update_idx in range(1, total_updates + 1):
+                if use_domain_rand:
+                    # Dactyl-style ADR curriculum: harshness ramps with training progress.
+                    vec_env.set_progress(min(1.0, float(env_steps) / float(max(1, total_steps))))
                 lr_now = anneal_linear(update_idx, total_updates, lr, lr_final_frac)
                 ent_now = anneal_linear(update_idx, total_updates, entropy_coef, entropy_final_frac)
                 for group in optimizer.param_groups:

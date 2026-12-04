@@ -801,3 +801,35 @@ def test_finetune_live_residual_adapter_mode_and_folding(tmp_path: Path, variant
     assert changed, "residual adapter did not update action head weights"
     allowed_prefixes = ("card_head.2.", "zone_decoder.3.", "zone_head.2.")
     assert all(k.startswith(allowed_prefixes) for k in changed), sorted(changed)
+
+
+def test_vectorized_env_set_progress_reaches_every_domain_rand_wrapper() -> None:
+    from sim.league_domain_rand import DomainRandomizationWrapper
+    from sim.league_env import VectorizedClashEnv
+
+    vec = VectorizedClashEnv(num_envs=3, domain_rand=True, seed=0)
+    assert all(isinstance(e, DomainRandomizationWrapper) for e in vec.envs)
+    for p in (0.2, 0.8):
+        vec.set_progress(p)
+        assert [e.progress for e in vec.envs] == pytest.approx([p] * 3)
+    # Plain envs have no curriculum: forwarding is a no-op, not an error.
+    VectorizedClashEnv(num_envs=2, domain_rand=False, seed=0).set_progress(0.5)
+
+
+def test_load_live_states_honours_explicit_episode_id(tmp_path: Path) -> None:
+    from ml.finetune_live import load_live_states
+
+    rng = np.random.default_rng(3)
+    for k, (n, eps) in enumerate([(6, [7, 7, 7, 9, 9, 9]), (4, [7, 7, 7, 7])]):
+        gv = _global_vec(n, rng)
+        gv[:, 1] = np.linspace(0.9, 0.1, n)  # clock only decreases: the heuristic sees no reset
+        np.savez_compressed(
+            tmp_path / f"part{k}.npz",
+            spatial_grid=rng.random((n, 14, 16, 12), dtype=np.float32),
+            global_vector=gv,
+            timestamps=np.arange(n, dtype=np.int64) * 500,
+            episode_id=np.asarray(eps, dtype=np.int64),
+        )
+    data = load_live_states(tmp_path, frame_stack=1)
+    # file 0 -> two matches (0, 1); file 1 reuses raw id 7 but must not merge with file 0's match.
+    assert data["episode_id"].tolist() == [0, 0, 0, 1, 1, 1, 2, 2, 2, 2]

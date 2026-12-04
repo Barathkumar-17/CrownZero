@@ -706,13 +706,22 @@ class ClashRoyaleNet(nn.Module):
             executed = l + 1
             if halting and l < self.core_loops - 1:
                 sp_feat = self.spatial_pool_proj(torch.cat([h.mean(dim=(2, 3)), h.amax(dim=(2, 3))], dim=1))
-                probs = F.softmax(self.card_head(self.fusion(torch.cat([sp_feat, g_feat], dim=1))), dim=-1)
+                probs = F.softmax(self.card_head(self._fuse_features(sp_feat, g_feat)), dim=-1)
                 if prev_probs is not None:
                     kl = (prev_probs * (torch.log(prev_probs + 1e-8) - torch.log(probs + 1e-8))).sum(dim=-1).mean()
                     if float(kl) < float(early_exit_kl):
                         break
                 prev_probs = probs
         return h, executed
+
+    def _fuse_features(self, sp_feat: torch.Tensor, g_feat: torch.Tensor) -> torch.Tensor:
+        """Fusion -> SimBa blocks -> post-norm; shared by encode() and the looped-core early-exit probe."""
+        fused = self.fusion(torch.cat([sp_feat, g_feat], dim=1))
+        if self.simba is not None:
+            for block in self.simba:
+                fused = block(fused)
+            fused = self.post_norm(fused)
+        return fused
 
     def encode(
         self,
@@ -754,11 +763,7 @@ class ClashRoyaleNet(nn.Module):
             pooled = self.mlp_pool(sp).reshape(bsz, -1)
             sp_feat = self.spatial_mlp(pooled)
 
-        fused = self.fusion(torch.cat([sp_feat, g_feat], dim=1))
-        if self.simba is not None:
-            for block in self.simba:
-                fused = block(fused)
-            fused = self.post_norm(fused)
+        fused = self._fuse_features(sp_feat, g_feat)
 
         if self.gru is not None:
             h_prev = fused.new_zeros((bsz, self.hidden_dim)) if hidden is None else hidden

@@ -1332,6 +1332,13 @@ class VectorizedClashEnv:
         self._terminateds_batch = np.zeros(self.num_envs, dtype=bool)
         self._truncateds_batch = np.zeros(self.num_envs, dtype=bool)
 
+    def set_progress(self, progress: float) -> None:
+        """Forward curriculum progress in [0, 1] to every wrapped env that supports it (domain rand)."""
+        for env in self.envs:
+            setter = getattr(env, "set_progress", None)
+            if callable(setter):
+                setter(progress)
+
     def set_opponent(self, opponent: Any, env_idx: int | None = None) -> None:
         """Update opponent on one environment or all environments."""
         if env_idx is not None:

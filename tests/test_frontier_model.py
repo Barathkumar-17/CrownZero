@@ -352,3 +352,53 @@ def test_early_exit_kl_halts_looped_core(final_model: ClashRoyaleNet) -> None:
         handle.remove()
     assert out is not None
     assert belief_calls == 0
+
+
+def test_early_exit_probe_matches_encode_card_logits() -> None:
+    """The looped-core KL probe must see the same fused (SimBa + post-norm) features as encode()."""
+    torch.manual_seed(0)
+    model = build_model("final").eval()
+    assert model.core_loops == 3 and model.gru is None
+    spatial, gvec = _batch(bsz=2)
+    probes: list[torch.Tensor] = []
+    handle = model.card_head.register_forward_hook(lambda _m, _i, out: probes.append(out.detach().clone()))
+    try:
+        with torch.inference_mode():
+            # Negative threshold never halts: probes fire after loops 1 and 2, then encode's final head call.
+            model.encode(spatial, gvec, early_exit_kl=-1.0)
+    finally:
+        handle.remove()
+    assert len(probes) == model.core_loops  # (core_loops - 1) probes + the final card_head
+    try:
+        for loops in (1, 2):
+            model.core_loops = loops
+            with torch.inference_mode():
+                ref = model.encode(spatial, gvec, early_exit_kl=None)["card_logits"]
+            torch.testing.assert_close(probes[loops - 1], ref)
+    finally:
+        model.core_loops = 3
+
+
+def test_record_match_imports_tap_logger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import vision.state_extractor as se
+    import vision.tap_logger as tl
+
+    made: list[Path] = []
+
+    class _FakeTaps:
+        count = 0
+
+        def __init__(self, path) -> None:  # type: ignore[no-untyped-def]
+            made.append(Path(path))
+
+        def close(self) -> None:
+            pass
+
+    class _NoFrames:
+        def get(self):  # type: ignore[no-untyped-def]
+            return None, 0, False
+
+    monkeypatch.setattr(tl, "TapLogger", _FakeTaps)
+    out = tmp_path / "match"
+    assert se.record_match(_NoFrames(), out, max_s=1.0, wait_s=0.0) == (None, False, False)
+    assert made == [out / "taps.jsonl"]

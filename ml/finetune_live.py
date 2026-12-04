@@ -131,8 +131,17 @@ def load_live_states(data_path: str | Path, frame_stack: int = FRAME_STACK) -> d
             if n == 0:
                 continue
 
-            ts = np.asarray(npz["timestamps"]) if "timestamps" in npz.files else None
-            local_eps = _segment_episodes(gv, ts) + ep_offset
+            if "episode_id" in npz.files:
+                # Recorder-provided ids are authoritative: densify them (0..k-1) and offset so ids
+                # from different files never collide, even when the match clock never drops.
+                raw_eps = np.asarray(npz["episode_id"], dtype=np.int64).reshape(-1)
+                if raw_eps.shape[0] != n:
+                    raise ValueError(f"{path}: episode_id has {raw_eps.shape[0]} rows, expected {n}")
+                _, dense = np.unique(raw_eps, return_inverse=True)
+                local_eps = dense.reshape(-1).astype(np.int64) + ep_offset
+            else:
+                ts = np.asarray(npz["timestamps"]) if "timestamps" in npz.files else None
+                local_eps = _segment_episodes(gv, ts) + ep_offset
             ep_offset = int(local_eps.max()) + 1
             stacked = _build_stacks(sp, local_eps, frame_stack)
 
