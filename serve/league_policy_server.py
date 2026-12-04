@@ -398,6 +398,8 @@ class PolicyEngine:
 async def _serve_ws(engine: PolicyEngine, host: str, port: int) -> None:
     from websockets.asyncio.server import serve
 
+    from serve.ws_security import allowed_origins
+
     async def handler(ws):
         async for raw in ws:
             try:
@@ -408,7 +410,7 @@ async def _serve_ws(engine: PolicyEngine, host: str, port: int) -> None:
             except Exception as exc:
                 await ws.send(json.dumps({"error": type(exc).__name__, "detail": str(exc)}))
 
-    async with serve(handler, host, port):
+    async with serve(handler, host, port, origins=allowed_origins()):
         print(
             f"[policy_server] listening on ws://{host}:{port} "
             f"(params={engine.parameter_count}, frame_stack={engine.frame_stack_size})",

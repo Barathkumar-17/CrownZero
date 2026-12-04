@@ -483,9 +483,11 @@ class LiveOrchestrator:
         """Start the WebSocket server and run the 2 Hz decision loop until stopped."""
         from websockets.asyncio.server import serve
 
+        from serve.ws_security import allowed_origins
+
         period = 1.0 / self.hz
         try:
-            async with serve(self._ws_handler, self.host, self.port) as server:
+            async with serve(self._ws_handler, self.host, self.port, origins=allowed_origins()) as server:
                 bound_port = self.port
                 if server.sockets:
                     bound_port = int(server.sockets[0].getsockname()[1])
