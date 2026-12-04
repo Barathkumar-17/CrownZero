@@ -20,7 +20,7 @@ Rules:
 - `global_vec[4..7]` (hand card ids) must be whole numbers in `-1..7`, since they decide which slots are spells.
 - No NaN or inf values.
 - Mirroring, augmentation and wait/play balancing happen **upstream** (`data/augment.py`), not in this repo's trainer. The trainer only reweights card classes (`class_balance: true`).
-- Train/val is split **by match file**, so keep one match per file.
+- Train/val is split **by match**, so keep one match per file. Files are grouped by an optional `match_id` array (a 0-d or 1-d string array, one value per file, e.g. `"<source>_<match>"`), else by file stem with a `_mirror`, `__mirror`, `_flip` or `_flipped` suffix removed, so a mirrored copy always lands in the same split as its original.
 
 ## Switching from synthetic to real data
 
