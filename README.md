@@ -371,6 +371,10 @@ CI (`.github/workflows/tests.yml`) runs pytest on Linux and Windows. Run `ruff c
 | [@Hexraei](https://github.com/Hexraei) | Phone vision, simulator, serving loop |
 | [@SriyazhiniS](https://github.com/SriyazhiniS) | Match data and benchmarks |
 
+## Accessibility
+
+The dashboard has landmarks, a skip link, labelled controls and graphics, keyboard focus styles and reduced-motion support. See [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md) for what is covered and what has not been checked.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
