@@ -1,4 +1,4 @@
-"""Dataset utilities and augmentation pipelines for Clash AI."""
+"""Dataset utilities and augmentation pipelines for CrownZero."""
 
 from __future__ import annotations
 
