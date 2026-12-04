@@ -21,8 +21,10 @@ Every label is checked with contracts.validators.validate_action_for_state befor
 Accuracy (--accuracy): every arena tap in the tap log is a ground-truth play mark (hand-card taps are
 ignored). The first N marks are paired with the nearest inferred play within 1.0 s, each play used at
 most once, and the match rate is checked against the >= 85% on 20 marks target (AGENT_MASTER_SPEC
-section 4). Built and tested on synthetic states and taps only: no real recorded match with a tap
-log exists yet.
+section 4). The target also needs at least ACCURACY_MIN_MATCHED (17) matched plays with a known zone
+and the same 85% rate for known zones over the scored marks, so time-only matches with no zone cannot
+pass. Built and tested on synthetic states and taps only: no real recorded match with a tap log
+exists yet.
 """
 
 from __future__ import annotations
