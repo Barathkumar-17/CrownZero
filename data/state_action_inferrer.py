@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import collections
 import json
+import math
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -191,6 +192,7 @@ def infer(frames: Sequence[StateFrame], taps: Iterable[Tap] = (), arena: Sequenc
 
 
 ACCURACY_TARGET, ACCURACY_MARKS = 0.85, 20  # AGENT_MASTER_SPEC section 4: >= 85% on 20 marks
+ACCURACY_MIN_MATCHED = math.ceil(ACCURACY_TARGET * ACCURACY_MARKS)  # 17 marks matched to a play with a known zone
 
 
 def accuracy_report(frames: Sequence[StateFrame], taps: Iterable[Tap], arena: Sequence[float] | None = None,
@@ -225,8 +227,14 @@ def accuracy_report(frames: Sequence[StateFrame], taps: Iterable[Tap], arena: Se
     unmatched = [label_record(l) for p, l in enumerate(plays)
                  if p not in match.values() and horizon is not None and l.timestamp_ms <= horizon]
     rate = len(match) / len(marks) if marks else 0.0
+    # A known zone is enough: infer() only takes a zone from an arena tap in the same log, so it adds
+    # nothing to also compare it with the mark's own tap zone.
+    zoned = sum(plays[p].action_zone_xy is not None for p in match.values())
+    zone_rate = zoned / len(marks) if marks else 0.0
+    meets = (len(marks) >= ACCURACY_MARKS and rate >= ACCURACY_TARGET
+             and zoned >= ACCURACY_MIN_MATCHED and zone_rate >= ACCURACY_TARGET)
     return {"rows": rows, "window_ms": window_ms, "marks": len(marks), "matched": len(match), "match_rate": rate,
-            "meets_target": len(marks) >= ACCURACY_MARKS and rate >= ACCURACY_TARGET, "unmatched_plays": unmatched}
+            "meets_target": meets, "unmatched_plays": unmatched}
 
 
 def format_accuracy(report: dict) -> str:
