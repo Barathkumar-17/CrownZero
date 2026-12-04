@@ -1,9 +1,11 @@
 import { memo } from 'react'
 import { asset } from '../util.js'
 
+// Tower art is drawn at 1.5x its tile footprint (Board tuner: towerScale 1.5).
+const TS = 1.5
 const TOWERS = [
-  ['eL', 25, 40, 16, 'e'], ['eR', 95, 40, 16, 'e'], ['eK', 60, 19, 22, 'e', true],
-  ['aL', 25, 120, 16, 'a'], ['aR', 95, 120, 16, 'a'], ['aK', 60, 141, 22, 'a', true],
+  ['eL', 25, 40, 16 * TS, 'e'], ['eR', 95, 40, 16 * TS, 'e'], ['eK', 60, 19, 22 * TS, 'e', true],
+  ['aL', 25, 120, 16 * TS, 'a'], ['aR', 95, 120, 16 * TS, 'a'], ['aK', 60, 141, 22 * TS, 'a', true],
 ]
 const teamColor = (t) => (t === 'a' ? 'var(--side-ally)' : 'var(--side-enemy)')
 // One unit per tile (strongest wins), none drawn on top of a tower, all kept inside the board.
@@ -43,13 +45,13 @@ export function Sprite() {
 
 function Tower({ def, hp }) {
   const [, cx, cy, s, t, king] = def
-  const w = king ? 18 : 14
-  const y = cy + s / 2 + 2.4
+  const w = (king ? 18 : 14) * TS
+  const y = Math.min(cy + s / 2 + 1.2, 157.6) // keep the bottom king's HP bar on the board
   const v = hp == null ? 1 : Math.max(0, Math.min(1, hp))
   return (
-    <g style={{ color: teamColor(t), opacity: hp === 0 ? 0.25 : 1 }}>
+    <g className="cr-tower" style={{ color: teamColor(t), opacity: hp === 0 ? 0.25 : 1 }}>
       <use href="#tower" x={cx - s / 2} y={cy - s / 2} width={s} height={s} />
-      {king && <path transform={`translate(${cx},${cy - s / 2 + 0.5})`} d="M-4.2 0 -5.2 -4.2 -2.1 -2.2 0 -5.4 2.1 -2.2 5.2 -4.2 4.2 0Z" fill="var(--tower-crown)" />}
+      {king && <path transform={`translate(${cx},${Math.max(5.6, cy - s / 2 + 0.5)})`} d="M-4.2 0 -5.2 -4.2 -2.1 -2.2 0 -5.4 2.1 -2.2 5.2 -4.2 4.2 0Z" fill="var(--tower-crown)" />}
       <rect x={cx - w / 2} y={y} width={w} height="1.5" rx=".75" fill="var(--hp-track)" />
       <rect x={cx - w / 2} y={y} width={w * v} height="1.5" rx=".75" fill="currentColor" />
     </g>
@@ -74,24 +76,26 @@ const Base = memo(function Base() {
       <rect width="120" height="160" fill="url(#p-tiles)" />
       <rect width="120" height="80" fill="var(--arena-enemy-wash)" />
       <rect y="80" width="120" height="80" fill="var(--arena-ally-wash)" />
-      <rect y="72" width="120" height="16" fill="url(#g-river)" />
+      <rect y="65" width="120" height="30" fill="url(#g-river)" />
     </svg>
   )
 })
 
 // heatmap_8x12 is a distribution over our half: normalise to its own peak so a
 // one-hot mock and a softmax policy both read clearly. Each cell is a crisp rounded
-// tile whose size and colour follow its value (violet -> pink -> warm white).
-const STOPS = [[133, 118, 255], [214, 120, 255], [255, 170, 150], [255, 244, 232]]
+// tile whose size, colour and glow follow its value. "Fire" ramp from the Board tuner:
+// deep red -> orange -> amber -> warm white; cells under 17% of the peak are hidden.
+const STOPS = [[120, 30, 60], [255, 90, 60], [255, 180, 60], [255, 250, 220]]
+const HEAT_CUTOFF = 0.17
 function ramp(n) {
   const x = Math.min(0.999, n) * (STOPS.length - 1), i = Math.floor(x), f = x - i
   return STOPS[i].map((c, k) => Math.round(c + (STOPS[i + 1][k] - c) * f))
 }
 function heatStyle(v, max) {
   const n = max > 0 ? v / max : 0
-  if (n < 0.07) return { '--s': 0, '--c': 'transparent' }
+  if (n < HEAT_CUTOFF) return { '--s': 0, '--n': 0, '--c': 'transparent' }
   const [r, g, b] = ramp(n)
-  return { '--s': (0.34 + 0.62 * Math.sqrt(n)).toFixed(3), '--c': `rgba(${r},${g},${b},${(0.3 + 0.7 * n).toFixed(2)})` }
+  return { '--s': (0.34 + 0.62 * Math.sqrt(n)).toFixed(3), '--n': n.toFixed(3), '--c': `rgba(${r},${g},${b},${(0.3 + 0.7 * n).toFixed(2)})` }
 }
 
 export default function Arena({ board, heat, zone, plays }) {
