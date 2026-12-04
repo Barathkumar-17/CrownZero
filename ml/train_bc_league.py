@@ -155,6 +155,7 @@ class TrajectoryBCDataset(Dataset):
         win_valid_parts: list[np.ndarray] = []
         elixir_parts: list[np.ndarray] = []
         elixir_valid_parts: list[np.ndarray] = []
+        episode_parts: list[np.ndarray] = []
 
         ep_counter = 0
         for path in npz_files:
@@ -231,6 +232,7 @@ class TrajectoryBCDataset(Dataset):
                 win_valid_parts.append(win_ok)
                 elixir_parts.append(ex_arr)
                 elixir_valid_parts.append(ex_ok)
+                episode_parts.append(ep_ids)
 
         if not spatial_parts:
             raise ValueError(f"No valid BC trajectories found in {root}")
@@ -245,6 +247,8 @@ class TrajectoryBCDataset(Dataset):
         self.win_valid = np.concatenate(win_valid_parts, axis=0)
         self.elixir_target = np.concatenate(elixir_parts, axis=0)
         self.elixir_valid = np.concatenate(elixir_valid_parts, axis=0)
+        # Match id of every frame, unique across files: the unit train/val is split by.
+        self.episode_id = np.concatenate(episode_parts, axis=0)
 
     def __len__(self) -> int:
         return int(self.spatial.shape[0])
@@ -350,6 +354,24 @@ def compute_bc_loss(
     return total_loss, stats
 
 
+def split_by_match(episode_id: np.ndarray, val_split: float, seed: int) -> tuple[list[int], list[int]]:
+    """Train/val frame indices with whole matches on one side only.
+
+    Frames of one match are near-duplicates (2 Hz, stacked frames overlap), so a frame-level
+    split leaks training data into validation and makes val loss look better than it is.
+    Holds out round(n_matches * val_split) matches (at least 1) when there are 2 or more
+    matches; with a single match there is no honest held-out set, so val is empty.
+    """
+    matches = sorted(set(int(e) for e in episode_id.tolist()))
+    if val_split <= 0 or len(matches) < 2:
+        return list(range(len(episode_id))), []
+    random.Random(seed).shuffle(matches)
+    n_val = min(len(matches) - 1, max(1, round(len(matches) * val_split)))
+    val_matches = set(matches[:n_val])
+    in_val = np.isin(episode_id, list(val_matches))
+    return np.flatnonzero(~in_val).tolist(), np.flatnonzero(in_val).tolist()
+
+
 def train_bc(
     config: dict[str, Any],
     data_path: str | Path,
@@ -382,14 +404,13 @@ def train_bc(
     out_path.mkdir(parents=True, exist_ok=True)
 
     dataset = TrajectoryBCDataset(data_path, frame_stack=frame_stack)
-    n_total = len(dataset)
-    indices = list(range(n_total))
-    rng = random.Random(seed)
-    rng.shuffle(indices)
-
-    n_val = max(1, int(n_total * val_split)) if n_total >= 5 and val_split > 0 else 0
-    val_idx = indices[:n_val]
-    train_idx = indices[n_val:] if n_val > 0 else indices
+    train_idx, val_idx = split_by_match(dataset.episode_id, val_split, seed)
+    n_matches = len(set(dataset.episode_id.tolist()))
+    n_val_matches = len(set(dataset.episode_id[val_idx].tolist())) if val_idx else 0
+    if val_split > 0 and not val_idx:
+        print(f"[bc] only {n_matches} match(es): no held-out match, so no validation set (val loss = train loss)")
+    print(f"[bc] split by match: {n_matches - n_val_matches} train / {n_val_matches} val matches, "
+          f"{len(train_idx)} / {len(val_idx)} frames")
 
     train_loader = DataLoader(Subset(dataset, train_idx), batch_size=min(batch_size, len(train_idx)), shuffle=True)
     val_loader = DataLoader(Subset(dataset, val_idx), batch_size=min(batch_size, max(1, len(val_idx))), shuffle=False) if val_idx else None
@@ -525,6 +546,10 @@ def train_bc(
         "end_loss": history[-1]["train_loss"] if history else 0.0,
         "best_val_loss": best_val,
         "epochs": epochs,
+        "train_matches": n_matches - n_val_matches,
+        "val_matches": n_val_matches,
+        "train_frames": len(train_idx),
+        "val_frames": len(val_idx),
     }
 
 
