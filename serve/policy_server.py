@@ -60,7 +60,7 @@ class Policy:
     def _forward(self, spatial: np.ndarray, glob: np.ndarray) -> dict[str, np.ndarray]:
         with torch.inference_mode():
             out = self.model(torch.from_numpy(spatial)[None], torch.from_numpy(glob)[None])
-        return {k: v.double().numpy() for k, v in out.items()}
+        return {k: v.detach().double().numpy() for k, v in out.items()}
 
     def _push(self, f: StateFrame) -> None:
         p = self.last
