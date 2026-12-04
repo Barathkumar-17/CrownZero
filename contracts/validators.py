@@ -479,6 +479,7 @@ async def run_mock_publisher(
 ) -> None:
     """Broadcast validated mock vision_to_policy frames to every connected client at ``hz``."""
     from websockets.asyncio.server import broadcast, serve
+    from serve.ws_security import allowed_origins
 
     clients: set = set()
 
@@ -490,7 +491,7 @@ async def run_mock_publisher(
             clients.discard(ws)
 
     period = 1.0 / hz
-    async with serve(handler, host, port):
+    async with serve(handler, host, port, origins=allowed_origins()):
         print(f"[mock] publishing on ws://{host}:{port} at {hz} Hz (seed={seed})", flush=True)
         index = 0
         next_tick = time.monotonic()
