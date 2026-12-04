@@ -295,3 +295,30 @@ def test_capture_worker_survives_a_crash_and_get_fails_loudly_if_it_dies(monkeyp
     vars(dead).update(_thread=SimpleNamespace(is_alive=lambda: False), _stop=False, last_error="boom")
     with pytest.raises(RuntimeError, match="not running"):
         dead.get()
+
+
+def test_timed_out_phone_read_is_never_overlapped_by_the_next_one():
+    """A read FrameFallback gave up on is still running in its thread; the next tick must not start a second one."""
+    import threading
+    phone = orch.PhoneSource.__new__(orch.PhoneSource)
+    gate, inside, peak, now = threading.Event(), [], [0], [0]
+
+    def get(timeout):
+        now[0] += 1
+        peak[0] = max(peak[0], now[0])
+        inside.append(1)
+        gate.wait(5)  # a slow phone read
+        now[0] -= 1
+        return None, 0, True
+    vars(phone).update(cap=SimpleNamespace(get=get), misses=0, in_match=True)
+    first = threading.Thread(target=lambda: pytest.raises(TimeoutError, phone.read))
+    first.start()
+    while not inside:
+        time.sleep(.01)
+    with pytest.raises(TimeoutError, match="still running"):  # the next tick while the first read is stuck
+        phone.read()
+    assert len(inside) == 1 and peak[0] == 1
+    gate.set()
+    first.join(5)
+    with pytest.raises(TimeoutError, match="no new phone frame"):  # lock released: reads work again
+        phone.read()
