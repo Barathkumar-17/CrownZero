@@ -320,7 +320,7 @@ Record a match for training (states, frames and finger taps):
 `train_ppo.py` writes `runs/<run>/` (config, `metrics.csv`, `last.pt` to resume) and exports three files: `<tag>_<params>M.pt` (TorchScript, for the policy server), its `.json` sidecar (training settings and win rates against each scripted bot, next to a blank-weight baseline), and `<tag>_<params>M_state_dict.pt` (for `audit/verify_submission.py --checkpoint`).
 
 - `docs/CONTRACT_MODEL.md`: how to load and call an exported `.pt` (the interface `serve/policy_server.py` loads).
-- `docs/DATA_FORMAT.md`: the per-match `.npz` layout for real behavioural-cloning data. Switch from synthetic to real data with `synthetic: false` and `data_dir` in `ml/configs/bc.yaml`.
+- `docs/DATA_FORMAT.md`: the per-match `.npz` layout for real behavioural-cloning data. Pass real data to `ml/train_bc.py` with `--data <file.npz or directory>`.
 
 ## Which files are live
 
