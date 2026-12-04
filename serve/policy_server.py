@@ -6,7 +6,7 @@ Model file: a TorchScript module, forward(spatial[1,56,16,12], global[1,20]) -> 
 card_logits [1,5], zone_logits [1,96] (or [1,5,96], one row per head-1 choice), win_logit [1], enemy_elixir [1] (0..10).
 A tuple in the order (card_logits, zone_logits, win_logit, enemy_elixir) works too.
 spatial is 4 frames on the channel axis, oldest first; a new match starts with its first frame repeated 4 times.
-Load only model files from our own training: a TorchScript file is a program, and weights_only does not apply to it.
+Load only model files from our own training: a TorchScript file is a program, and weights_only does not apply to it. PyTorch checkpoints load as plain weights only (weights_only=True). Browsers must come from an allowed dashboard origin (serve/ws_security.py).
 """
 
 from __future__ import annotations
@@ -26,6 +26,8 @@ from contracts.validators import (
     CARD_MASK_SHAPE, DECK, G_HAND_IDS, G_TIME, SCHEMA, SCHEMA_VERSION, TILE_MASK_SHAPE,
     ContractError, StateFrame, validate_action_message, validate_state_message,
 )
+
+from serve.ws_security import allowed_origins
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 STATE_URL, HOST, PORT = "ws://127.0.0.1:8765", "127.0.0.1", 8766
@@ -88,16 +90,17 @@ def _load_model(path: Path | str) -> torch.nn.Module:
     except RuntimeError:
         from ml.league_model import ClashRoyaleNet
 
-        blob = torch.load(str(path), map_location="cpu", weights_only=False)
-        if isinstance(blob, torch.nn.Module):
-            return blob.eval()
+        try:
+            blob = torch.load(str(path), map_location="cpu", weights_only=True)
+        except Exception as exc:
+            raise ValueError(
+                f"{path}: not a TorchScript module and not a plain-weights checkpoint (weights_only=True): {exc}"
+            ) from exc
         if not isinstance(blob, dict):
-            raise
+            raise ValueError(f"{path}: unsupported checkpoint format")
         state = None
         for key in ("state_dict", "model_state_dict", "model"):
             inner = blob.get(key)
-            if isinstance(inner, torch.nn.Module):
-                return inner.eval()
             if isinstance(inner, dict) and inner and all(torch.is_tensor(v) for v in inner.values()):
                 state = inner
                 break
@@ -198,7 +201,7 @@ async def run(policy: Policy, state_url: str = STATE_URL, host: str = HOST, port
         finally:
             clients.discard(ws)
 
-    async with serve(subscribe, host, port):
+    async with serve(subscribe, host, port, origins=allowed_origins()):
         print(f"[policy] {state_url} -> ws://{host}:{port}", flush=True)
         while True:
             try:
