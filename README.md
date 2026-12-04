@@ -16,17 +16,17 @@ A compact deep learning agent, built from blank weights, that plays Clash Royale
 
 ```mermaid
 flowchart LR
-    P[Android phone<br/>Training Camp] -- "USB: screenrecord H.264" --> C[vision/phone_capture.py]
-    C --> E[vision/state_extractor.py<br/>frame to state]
-    S[sim/env_wrapper.py<br/>RoyaleSim, Gymnasium] -.-> O
-    E --> O[serve/orchestrator.py<br/>2 Hz loop]
-    O -- "state, ws :8765" --> M[serve/policy_server.py<br/>SpatialPolicyNet]
+    P["Android phone<br/>Training Camp"] -- "USB: screenrecord / scrcpy H.264" --> C["vision/phone_capture.py<br/>vision/scrcpy_transport.py"]
+    C --> E["vision/state_extractor.py<br/>frame to state (2 Hz)"]
+    S["sim/league_env.py & sim/env_wrapper.py<br/>4x sub-stepped / RoyaleSim"] -. "1-click failover" .-> O
+    E --> O["serve/orchestrator.py<br/>2 Hz loop + 150 ms FrameFallback"]
+    O -- "state, ws :8765" --> M["serve/policy_server.py<br/>ClashRoyaleNet v2 (7.95 ms p95)"]
     M -- "action, ws :8766" --> O
-    O --> X[vision/adb_executor.py<br/>legal check, then tap]
-    X -- adb input tap --> P
-    O --> D[ui/dashboard<br/>heatmap, win probability]
-    M --> D
-    W[serve/watchdogs.py] -. restarts .-> O & M
+    O --> X["vision/adb_executor.py<br/>or scrcpy 38 ms drag"]
+    X -- "taps / drag" --> P
+    O -- "state :8765" --> D["ui/dashboard<br/>8x12 heatmap, win prob, Proof"]
+    M -- "action :8766" --> D
+    W["serve/watchdogs.py"] -. "restarts < 2 s" .-> O & M
 ```
 
 1. **See.** The phone screen streams over USB. The extractor reads the hand, the next card, elixir, the match timer and tower health. It turns them into the shared state: a `[14, 16, 12]` arena grid and a `[20]` global vector. Any value it cannot read reliably is listed as uncertain, never guessed.
@@ -43,6 +43,129 @@ Every message between processes follows `contracts/state_schema.json` (v1.1.0) a
 - **State:** `spatial_grid [14,16,12]`, the last 4 frames stacked to 56 channels for the model, plus `global_vector [20]`.
 - **Action:** `action_card_slot` 0 to 4 (0 = wait) and `action_zone_xy = [row 0-7, col 0-11]`, with row 0 at the enemy end. Troops may go only on our half of the arena, rows 4 to 7. Spells may go anywhere.
 - **Deck:** Knight, Archers, Giant, Musketeer, Valkyrie, Minions, Fireball, Arrows.
+
+## Architecture (`ClashRoyaleNet` v2)
+
+`ml/league_model.py` builds `ClashRoyaleNet` v2 (`variant="final"`, **1,742,593 parameters**, **7.95 ms** CPU p95 across 500 forward passes) from blank random weights. Every layer is pure PyTorch with standard `-1e9` legality masking.
+
+```mermaid
+flowchart TD
+    subgraph Inputs["Canonical Inputs (state_schema.json v1.1.0)"]
+        SP["spatial_grid [B, 56, 16, 12]<br/>4 stacked frames x 14 channels"]
+        CC["CoordConv [6, 16, 12]<br/>y, x, abs(x), abs(y), bridge distances"]
+        GV["global_vector [B, 20]<br/>elixir, clock, hand IDs, tower HP"]
+        CE["Card & Slot Embeddings<br/>vocab 10 x 32-d + 5 slot pos"]
+    end
+
+    subgraph Trunk["Spatial Trunk (16x12 -> 8x12)"]
+        ST["2-Stage IMPALA Stem<br/>62 -> 64 (16x12) -> 96 ch (8x12)"]
+        GP["2x GlobalPool + SE ResBlocks<br/>KataGo mean/max bias + SE gate"]
+        MF["Mid-Trunk Global FiLM<br/>gamma, beta from global MLP"]
+        LC["Weight-Shared Looped Core (3x)<br/>h = h + alpha * core(h + recall)<br/>KL early-exit in eval mode"]
+    end
+
+    subgraph Fusion["Global & Spatial Fusion"]
+        GMLP["Global MLP<br/>180 -> 256 -> 192 (LN + SiLU)"]
+        POOL["Avg + Max Spatial Pool<br/>192 -> 192 (LN + SiLU)"]
+        SB["SimBa Residual MLP<br/>Linear 384->256 + 2x Pre-LN blocks + Post-LN"]
+    end
+
+    subgraph Policy["Factored Policy Heads"]
+        CH["Head 1: Card Choice [B, 5]<br/>wait + 4 hand slots (-1e9 elixir mask)"]
+        FG["FiLM Generator (ctx + chosen card)<br/>modulates 8x12 spatial map"]
+        ZD["Zone Conv Decoder + CoordConv [2, 8, 12]"]
+        PT["AlphaStar Cross-Attention Pointer<br/>dot(K(x,y), Q(ctx, card)) / sqrt(64)"]
+        ZL["Head 2: Spatial Zone [B, 96]<br/>8x12 grid (-1e9 tile mask for non-spells)"]
+    end
+
+    subgraph ValueAux["Critics & Auxiliary Heads"]
+        HL["Dual-Gamma HL-Gauss Critics<br/>51-bin symlog (gamma 0.95 & 0.995)"]
+        WIN["Win Probability Head (BCE)"]
+        ELX["Hidden Enemy Elixir Head (0..10)"]
+        TD["Tower HP Delta Head (2-d)"]
+        AT["Ataraxos Opponent-Hand Belief [B, 8]<br/>multi-label BCE (training only)"]
+    end
+
+    SP --> ST
+    CC --> ST
+    ST --> GP --> MF --> LC
+    GV --> CE --> GMLP
+    GV --> GMLP
+    GMLP --> MF
+    LC --> POOL
+    POOL --> SB
+    GMLP --> SB
+
+    SB --> CH
+    SB --> FG
+    CE --> FG
+    LC --> FG
+    FG --> ZD --> ZL
+    LC --> PT --> ZL
+    SB --> PT
+    CE --> PT
+    CH -. "chosen slot" .-> FG
+
+    SB --> HL
+    SB --> WIN
+    SB --> ELX
+    SB --> TD
+    SB --> AT
+```
+
+| Stage | Module | Shape / Spec | Purpose |
+|---|---|---|---|
+| Spatial coordinates | `_make_spatial_coords` | `[6, 16, 12]` | Gives convolutions explicit river and bridge geometry (CoordConv, 2018). |
+| Spatial stem | `stem` | `62 -> 64 -> 96` (`8x12`) | 2-stage IMPALA stem aligns feature maps directly to the `8x12` tactical grid. |
+| Global-context blocks | `GlobalPoolSEResBlock` | `2x` blocks + `3x` looped core | KataGo mean/max global pooling with Squeeze-and-Excitation gating and input recall. |
+| Fusion MLP | `SimBaBlock` + `post_norm` | `256-d`, `2x` pre-LN blocks | Stabilizes deep RL feature norms and prevents rank collapse (SimBa, ICLR 2025). |
+| Zone head | `film_gen` + `zone_decoder` + `pointer` | `[B, 96]` (`8x12`) | Combines card-conditioned FiLM convolutions with AlphaStar-style key/query pointer logits. |
+| Value critic | `DualGammaCategoricalCritic` | `2 x 51` bins in `[-5, 5]` | HL-Gauss symlog categorical value regression for short (`0.95`) and long (`0.995`) horizons. |
+| Belief head | `opp_hand_belief_head` | `[B, 8]` logits | Ataraxos supervised opponent-hand prediction during RL training (skipped at inference). |
+
+## Frontier RL and league training pipeline
+
+One command (`scripts/train_from_recordings.py`) runs the full 6-stage pipeline from raw screen recordings to a SHA-256 frozen, audited checkpoint.
+
+```mermaid
+flowchart LR
+    S1["1. Prepare Recordings<br/>scripts/prepare_recordings.py<br/>.mp4 / states.jsonl -> human_bc.npz"] --> S2["2. BC Warm-Start<br/>ml/train_bc.py<br/>2x L/R mirror + class weights"]
+    S2 --> S3["3. Curriculum PPO + League<br/>ml/train_ppo_league.py<br/>frontier_full_8h.yaml (2M steps)"]
+    S3 --> S4["4. ResFiT Calibration<br/>ml/finetune_live.py --residual-adapter<br/>zero-init delta folded into .pt"]
+    S4 --> S5["5. Freeze Release<br/>scripts/freeze_release.py<br/>SHA-256 manifest + policy.pt"]
+    S5 --> S6["6. Automated Audit<br/>audit/verify_submission.py<br/>AST scan, p95, 60s blank train"]
+```
+
+Inside Stage 3 (`ml/train_ppo_league.py`), the policy progresses through three opponent stages and a Dactyl domain randomization ramp while optimizing the 2026 frontier RL objective:
+
+```mermaid
+flowchart TD
+    subgraph Curriculum["3-Stage Opponent Curriculum"]
+        C1["Stage 1 (0..300k steps)<br/>PassiveBot"] -->|"win >= 72% or 300k"| C2["Stage 2 (300k..800k steps)<br/>BridgeSpamBot & HeavyBeatdownBot"]
+        C2 -->|"win >= 62% or 800k"| C3["Stage 3 (800k..2M steps)<br/>Multi-Agent League Self-Play"]
+    end
+
+    subgraph League["Stage 3 League Mix (Swapped at Episode Boundaries Only)"]
+        L1["55% Latest Frozen Self"]
+        L2["30% SEC Bandit + PFSP Pool<br/>Historical Snapshots + 2 Exploiters"]
+        L3["15% Scripted Bots<br/>anti-forgetting anchor"]
+    end
+
+    subgraph DR["Dactyl Domain Randomization Ramp (set_progress)"]
+        D1["0%..40% progress: 0% dropout, 0 delay"] --> D2["40%..70% progress: 15-30% dropout, 0-1 delay"] --> D3["70%..100% progress: 25-50% dropout, 1-2 delay"]
+    end
+
+    subgraph Loss["Frontier RL Update (_ppo_update)"]
+        LO1["SPO Policy Loss + Forced-Wait Masking"]
+        LO2["REPO Advantage Adjustment + SimBaV2 Reward Scaling"]
+        LO3["Dual-Gamma HL-Gauss Value Loss + Ataraxos Belief BCE"]
+        LO4["RAD L/R Mirror KL + BC Kickstart + NashPG Magnet KL + L2-Init"]
+    end
+
+    C3 --> League
+    DR --> Curriculum
+    Curriculum --> Loss
+```
 
 ## Training
 
@@ -76,7 +199,7 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 
 ## League training pipeline (Slices 0 to 6)
 
-A second, self-contained training stack trains `ClashRoyaleNet` v2 (ResNet CNN, residual GRU, and FiLM card-conditioned zone head, `1,742,593` parameters under the `10,000,000` cap, `7.95 ms` CPU p95 across 500 passes) with behavioural cloning and curriculum PPO with league self-play. Both the training stack and the live loop share `contracts/state_schema.json` version `1.1.0` and `contracts/validators.py`, and `serve/policy_server.py` loads frozen `ClashRoyaleNet` checkpoints directly.
+A second, self-contained training stack trains `ClashRoyaleNet` v2 (CoordConv, 2-stage IMPALA stem, KataGo global-pool/SE residual blocks, weight-shared looped core, SimBa fusion, FiLM + cross-attention pointer zone head, and dual-gamma HL-Gauss critics, `1,742,593` parameters under the `10,000,000` cap, `7.95 ms` CPU p95 across 500 passes) with behavioural cloning, curriculum PPO, and multi-agent league self-play. Both the training stack and the live loop share `contracts/state_schema.json` version `1.1.0` and `contracts/validators.py`, and `serve/policy_server.py` loads frozen `ClashRoyaleNet` checkpoints directly.
 
 | Module | Contents |
 |---|---|
