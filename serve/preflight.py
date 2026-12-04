@@ -8,7 +8,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RELEASE_HINT = (
     "Use a release checkpoint: stable_release/v4-frozen/model.pt "
-    "(untrained frontier-model initial weights (runs/v2_frontier_init.pt), 1,725,625 params, origin not yet confirmed, not a trained policy)."
+    "(untrained frontier-model initial weights (runs/v2_frontier_init.pt), 1,742,593 params, origin not yet confirmed, not a trained policy)."
 )
 
 

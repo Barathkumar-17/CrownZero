@@ -8,6 +8,7 @@ A compact deep learning agent, built from blank weights, that plays Clash Royale
 |---|---|
 | Model | `ClashRoyaleNet` v2 (**1,742,593 parameters**, cap: 10,000,000) and `SpatialPolicyNet` (3,822,567 parameters) |
 | Inference | Laptop CPU, 2 decisions per second (`ClashRoyaleNet` v2 verified at **7.95 ms** CPU p95 across 500 passes) |
+| Shipped checkpoint | `stable_release/v4-frozen/` is untrained frontier-model init (`runs/v2_frontier_init.pt`), origin not confirmed. It is not a trained policy. |
 | Pretrained gameplay weights | None. Weights start random. |
 | External AI APIs | None, at training or inference time |
 | Hand-coded strategy | None. Only legality masking (elixir and placement rules). |
@@ -27,7 +28,7 @@ pip install -r requirements.txt
 python scripts/run_demo.py
 ```
 
-Open http://127.0.0.1:8080 (the script opens it for you). Ctrl+C stops everything. The demo plays `stable_release/v4-frozen/model.pt`. That is untrained frontier-model initial weights (runs/v2_frontier_init.pt), 1,725,625 params, origin not yet confirmed, not a trained policy, so expect weak play. `python scripts/run_demo.py --check` only checks that the files are in place.
+Open http://127.0.0.1:8080 (the script opens it for you). Ctrl+C stops everything. The demo plays `stable_release/v4-frozen/model.pt`. That is untrained frontier-model initial weights (runs/v2_frontier_init.pt), 1,742,593 params, origin not yet confirmed, not a trained policy, so expect weak play. `python scripts/run_demo.py --check` only checks that the files are in place.
 
 On macOS the pinned `torch==...+cpu` build is not published. If `pip install` fails there, install `torch` from PyPI first, then the other lines of `requirements.txt`.
 
@@ -110,7 +111,7 @@ The behavioural-cloning warm start of this stack learns from scripted teacher bo
 | `contracts/validators.py` | Message validation against `contracts/state_schema.json` v1.1.0 |
 | `data/augment.py` | 2x left-right mirror augmentation and `class_weights.json` |
 | `scripts/` | `train_from_recordings.py`, `run_all_ablations.py`, `freeze_release.py`, `stress_test_10_matches.py` |
-| `stable_release/v4-frozen/` | Frozen checkpoint with its config, `state_schema.json` v1.1.0, and SHA-256 manifest |
+| `stable_release/v4-frozen/` | Frozen checkpoint with its config, `state_schema.json` v1.1.0, and SHA-256 manifest. Untrained frontier-model init (`runs/v2_frontier_init.pt`), 1,742,593 params, origin not confirmed |
 
 ```bash
 python scripts/run_all_ablations.py --fast --force-freeze     # ~2 min CPU: baselines, BC, 4 ablations, dashboard export, freeze, audit
@@ -187,11 +188,11 @@ The repository holds two stacks that share `vision/`, `contracts/` and `data/`. 
 
 | | League stack (submission) | Original stack (earlier, kept for the phone loop) |
 |---|---|---|
-| Model | `ml/league_model.py`, ClashRoyaleNet, 1,725,625 parameters | `ml/model.py`, SpatialPolicyNet, 3,822,567 parameters |
+| Model | `ml/league_model.py`, ClashRoyaleNet, 1,742,593 parameters | `ml/model.py`, SpatialPolicyNet, 3,822,567 parameters |
 | Training | `ml/train_bc_league.py`, `ml/train_ppo_league.py`, `ml/finetune_live.py` | `ml/train_bc.py`, `ml/train_ppo.py` |
 | Simulator | `sim/league_env.py`, `sim/league_opponents.py`, `sim/league_domain_rand.py` | `sim/env_wrapper.py` (RoyaleSim), `sim/scripted_opponents.py` |
 | Serving | `serve/league_orchestrator.py`, `serve/league_policy_server.py`, `serve/league_watchdogs.py` | `serve/orchestrator.py`, `serve/policy_server.py`, `serve/watchdogs.py` |
-| Checkpoints | `stable_release/v4-frozen/` (untrained frontier-model initial weights (runs/v2_frontier_init.pt), 1,725,625 params, origin not yet confirmed, not trained) | `checkpoints/` |
+| Checkpoints | `stable_release/v4-frozen/` (untrained frontier-model initial weights (runs/v2_frontier_init.pt), 1,742,593 params, origin not yet confirmed, not trained) | `checkpoints/` |
 | Dashboard feed | Yes, `serve/league_orchestrator.py` and `serve/mock_publisher.py` | No |
 | One command | `python scripts/run_demo.py` | The commands in [Quick start](#quick-start) |
 
