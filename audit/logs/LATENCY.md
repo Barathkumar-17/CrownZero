@@ -1,4 +1,4 @@
-Latency note: the 16.43 ms `p95_latency_ms` above is over the 15 ms budget. p95 latency depends on the machine, its load and the torch thread count; see the measured runs below.
+Latency note: an earlier run recorded a 16.43 ms `p95_latency_ms`, over the 15 ms budget. p95 latency depends on the machine, its load and the torch thread count; see the measured runs below.
 
 ## Measured latency (one laptop, 2026-12-05)
 
