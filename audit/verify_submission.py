@@ -175,7 +175,9 @@ class SubmissionVerifier:
                 repo, checkpoint, contract, args.smoke_seconds, failures, measured, model_path, fallback_path
             )
 
-        text = SubmissionVerifier.render_report(table, source, measured)
+        note_path = logs / "NOTE.md" if logs.is_dir() else None
+        note = note_path.read_text(encoding="utf-8").strip() if note_path and note_path.is_file() else None
+        text = SubmissionVerifier.render_report(table, source, measured, note)
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(text, encoding="utf-8")
         print(f"report: {report_path}")
@@ -912,7 +914,9 @@ class SubmissionVerifier:
         return table, source, failures
 
     @staticmethod
-    def render_report(table: dict[str, dict[str, str]], source: str, measured: dict[str, str | None]) -> str:
+    def render_report(
+        table: dict[str, dict[str, str]], source: str, measured: dict[str, str | None], note: str | None = None
+    ) -> str:
         lines = ["# Benchmark report", ""]
         lines.append("| Run | " + " | ".join(SubmissionVerifier.METRICS) + " |")
         lines.append("| --- | " + " | ".join("---" for _ in SubmissionVerifier.METRICS) + " |")
@@ -923,6 +927,8 @@ class SubmissionVerifier:
                 cells.append(value if value else "missing")
             lines.append(f"| {run} | " + " | ".join(cells) + " |")
         lines.append("")
+        if note:
+            lines.extend([note, ""])
         lines.append(f"Source: {source}")
         lines.append("")
         lines.append("## This run")

@@ -264,6 +264,13 @@ class VerifierTests(unittest.TestCase):
         for run in self.verifier.RUNS:
             self.assertIn(f"| {run} | missing | missing | missing |", text)
 
+    def test_logs_note_is_kept_between_table_and_source(self):
+        note = "Note: these win rates are from an earlier quick run on the old simulator."
+        text = self.verifier.render_report({}, "audit/logs", {}, note)
+        self.assertIn(f"\n\n{note}\n\nSource: audit/logs", text)
+        self.assertLess(text.index("| Final Checkpoint |"), text.index(note))
+        self.assertNotIn("Note:", self.verifier.render_report({}, "audit/logs", {}))
+
     def test_tiny_model_count_latency_and_smoke(self):
         torch, nn, functional = self.verifier.import_torch()
         contract = self.verifier.load_contract(SCHEMA)
