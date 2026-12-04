@@ -121,15 +121,15 @@ class Extractor:
         c = {k: [v[0] + dx, v[1] + dy, v[2] + dx, v[3] + dy] if v and k != "tiles" else v for k, v in CAL["towers"][t].items()}
         if "idle_crown" in c and gold(im, c["idle_crown"]):
             self.hp[t], self.gone[t] = 1.0, 0  # king HP bar is hidden until the king is activated
-        elif c["bar"] and gold(im, c["crown"]):
+        elif self.hp[t] and c["bar"] and gold(im, c["crown"]):  # a destroyed tower never comes back: its label is a misread
             fill, self.gone[t] = bar_fill(im, c["bar"], t.startswith("ally")), 0
             if fill is None:  # label visible but bar unreadable (effect over it) -> keep last value
                 unc.append(field)
             else:
                 self.hp[t] = fill
-        else:  # label missing: destroyed, or briefly covered by an effect
+        else:  # label missing: destroyed, or briefly covered by an effect (a fallen king ends the match: always covered)
             self.gone[t] += 1
-            if c["bar"] and self.gone[t] >= 3:
+            if "king" not in t and self.gone[t] >= 3:
                 self.hp[t] = 0.0
             else:
                 unc.append(field)
