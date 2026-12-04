@@ -131,5 +131,5 @@ The audit passes with exit code `0` when all gates succeed:
 
 - Parameter count stays under the `10,000,000` cap (`ClashRoyaleNet` v2 has `1,742,593` parameters)
 - Static AST scans find zero banned external AI APIs, pretrained weight loaders, or hardcoded gameplay rules in `ml/` and `serve/`
-- CPU p95 inference latency stays under `15.0 ms` across 500 forward passes. Last recorded runs: `7.95 ms` (earlier model revision, machine not recorded) and `16.43 ms` (current model, machine not recorded, default threads, `audit/BENCHMARK_REPORT.md`). Re-measure on the demo laptop before quoting a number
+- CPU p95 inference latency stays under `15.0 ms` across 500 forward passes (measured `2.75` to `3.90 ms` p95 in six runs on one laptop, see `audit/BENCHMARK_REPORT.md`)
 - A 60-second blank-weight training run lowers loss strictly below its starting value
