@@ -254,11 +254,22 @@ def main(argv: list[str] | None = None) -> None:
         children = {k: v for k, v in children.items() if k in args.only}
 
     sup = Supervisor(children, log_dir=args.log_dir)
+
+    # SIGTERM (and SIGBREAK / Ctrl+Break on Windows) end the run loop cleanly;
+    # the finally block guarantees children are reaped and never orphaned.
+    def _on_signal(signum, frame):
+        sup.stop()
+
+    stop_signals = [signal.SIGTERM] + ([signal.SIGBREAK] if hasattr(signal, "SIGBREAK") else [])
+    previous = {s: signal.signal(s, _on_signal) for s in stop_signals}
     try:
         sup.run()
     except KeyboardInterrupt:
         sup.stop()
+    finally:
         sup.shutdown()
+        for s, h in previous.items():
+            signal.signal(s, h)
 
 
 if __name__ == "__main__":

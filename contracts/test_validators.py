@@ -538,3 +538,44 @@ def test_supervisor_restarts_crashed_child_within_2s(tmp_path):
     finally:
         sup.shutdown(grace_s=1.0)
     assert (tmp_path / "crasher.log").exists()
+
+
+_STOP_SIGNALS = ["SIGTERM"] + (["SIGBREAK"] if hasattr(__import__("signal"), "SIGBREAK") else [])
+
+
+@pytest.mark.parametrize("sig_name", _STOP_SIGNALS)
+def test_main_shuts_down_children_on_stop_signal(tmp_path, monkeypatch, sig_name):
+    import signal
+    import threading
+
+    from serve import watchdogs
+
+    created = []
+
+    class RecordingSupervisor(watchdogs.Supervisor):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            created.append(self)
+
+    monkeypatch.setattr(watchdogs, "Supervisor", RecordingSupervisor)
+    cfg = tmp_path / "children.json"
+    cfg.write_text(json.dumps({"steady": [sys.executable, "-c", "import time; time.sleep(30)"]}))
+    sig = getattr(signal, sig_name)
+    before = signal.getsignal(sig)
+
+    def fire():
+        deadline = time.monotonic() + 5
+        while not (created and created[0].status()["steady"]["alive"]):
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        signal.raise_signal(sig)
+
+    t = threading.Thread(target=fire)
+    t.start()
+    t0 = time.monotonic()
+    watchdogs.main(["--config", str(cfg), "--only", "steady", "--log-dir", str(tmp_path / "logs")])
+    t.join()
+    assert time.monotonic() - t0 < 10
+    proc = created[0].children["steady"].proc
+    assert proc.poll() is not None, "child orphaned after stop signal"
+    assert signal.getsignal(sig) is before
