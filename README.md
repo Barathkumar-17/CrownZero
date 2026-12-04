@@ -7,7 +7,7 @@ A compact deep learning agent, built from blank weights, that plays Clash Royale
 | | |
 |---|---|
 | Model | `ClashRoyaleNet` v2 (**1,742,593 parameters**, cap: 10,000,000) and `SpatialPolicyNet` (3,822,567 parameters) |
-| Inference | Laptop CPU, 2 decisions per second (CPU p95 budget: under 15 ms; see [Latency](#latency)) |
+| Inference | Laptop CPU, 2 decisions per second (`ClashRoyaleNet` v2: CPU p95 **2.75 to 3.90 ms** over 500 passes on one laptop, budget under 15 ms; see [Latency](#latency)) |
 | Shipped checkpoint | `stable_release/v4-frozen/` is untrained frontier-model init (`runs/v2_frontier_init.pt`), origin not confirmed. It is not a trained policy. |
 | Pretrained gameplay weights | None. Weights start random. |
 | External AI APIs | None, at training or inference time |
@@ -66,7 +66,7 @@ Every message between processes follows `contracts/state_schema.json` (v1.1.0) a
 
 ## Architecture (`ClashRoyaleNet` v2)
 
-`ml/league_model.py` builds `ClashRoyaleNet` v2 (`variant="final"`, **1,742,593 parameters**, CPU p95 budget under 15 ms, see [Latency](#latency)) from blank random weights. Every layer is pure PyTorch with standard `-1e9` legality masking.
+`ml/league_model.py` builds `ClashRoyaleNet` v2 (`variant="final"`, **1,742,593 parameters**, CPU p95 2.75 to 3.90 ms across 500 forward passes on one laptop, see [Latency](#latency)) from blank random weights. Every layer is pure PyTorch with standard `-1e9` legality masking.
 
 ```mermaid
 flowchart TD
@@ -187,15 +187,28 @@ flowchart TD
     Curriculum --> Loss
 ```
 
-## Latency
-
-CPU p95 budget is under 15 ms across 500 forward passes (`audit/verify_submission.py`). Last recorded runs: 7.95 ms (earlier model revision, machine not recorded) and 16.43 ms (current model, machine not recorded, default threads, `audit/BENCHMARK_REPORT.md`). Latency depends on the machine and thread count, so re-measure on the demo laptop before quoting a number.
-
 ## Training
 
 - **Teammate recording pipeline.** See [docs/FRIEND_TRAINING_GUIDE.md](docs/FRIEND_TRAINING_GUIDE.md) for the copy-pasteable guide to training `ClashRoyaleNet` v2 from `.mp4`, `.mkv`, or `.mov` screen recordings using `scripts/train_from_recordings.py`.
 - **Imitation learning.** Matches we recorded in Training Camp become `(state, action)` labels. The card comes from the hand and elixir changes (`data/state_action_inferrer.py`). The zone comes from the finger-tap log recorded with each match (`vision/tap_logger.py`).
 - **Reinforcement learning.** `sim/env_wrapper.py` wraps the open-source [RoyaleSim](https://pypi.org/project/royalesim/) engine as a Gymnasium environment, with the same state and action as the phone. The opponents are scripted bots: random, passive, bridge spam and heavy beatdown, in `sim/scripted_opponents.py`. Scripted bots are used only as opponents and never inside the agent. Domain randomisation adds troop dropout, tile jitter and tap delay, so the policy does not overfit to the simulator.
+
+## Latency
+
+The contract budget is CPU p95 under 15 ms across 500 forward passes (`contracts/state_schema.json`, `cpu_inference_p95_ms_budget`). We measured `stable_release/v4-frozen/model.pt` (1,742,593 parameters) on one laptop: AMD Ryzen 9 8945HX (16 cores, 32 threads), 31.8 GB RAM, Windows 11, Python 3.12.10, torch 2.15.0+cpu, plugged in, no other jobs running.
+
+```bash
+python audit/verify_submission.py --checkpoint stable_release/v4-frozen/model.pt --report /tmp/report.md
+```
+
+The script times 500 forward passes at batch 1 after 10 warm-up passes. Without `--report` it overwrites `audit/BENCHMARK_REPORT.md`.
+
+| Threads | Runs | p95 per run | Median per run |
+|---|---|---|---|
+| default (torch uses 16) | 3 | 3.07, 2.75, 3.01 ms | 2.38, 2.29, 2.42 ms |
+| 1 (`OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`) | 3 | 3.89, 3.90, 3.62 ms | 3.44, 3.46, 3.40 ms |
+
+All 6 runs were under the 15 ms budget and the script exited with code 0. With the two variables set to 1, torch runs 1 intra-op thread, but its inter-op pool stays at 16. On the same laptop with other jobs running, p95 rose to 4.77 to 7.94 ms. The 16.43 ms in `audit/BENCHMARK_REPORT.md` is from an earlier run on a machine that was not recorded. We did not measure `serve/policy_server.py`, which limits torch to 4 threads.
 
 ## Measured results
 
@@ -223,7 +236,7 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 
 ## League training pipeline (Slices 0 to 6)
 
-A second, self-contained training stack trains `ClashRoyaleNet` v2 (CoordConv, 2-stage IMPALA stem, KataGo global-pool/SE residual blocks, weight-shared looped core, SimBa fusion, FiLM + cross-attention pointer zone head, and dual-gamma HL-Gauss critics, `1,742,593` parameters under the `10,000,000` cap, CPU p95 budget under 15 ms) with behavioural cloning, curriculum PPO, and multi-agent league self-play. Both the training stack and the live loop share `contracts/state_schema.json` version `1.1.0` and `contracts/validators.py`, and `serve/policy_server.py` loads frozen `ClashRoyaleNet` checkpoints directly.
+A second, self-contained training stack trains `ClashRoyaleNet` v2 (CoordConv, 2-stage IMPALA stem, KataGo global-pool/SE residual blocks, weight-shared looped core, SimBa fusion, FiLM + cross-attention pointer zone head, and dual-gamma HL-Gauss critics, `1,742,593` parameters under the `10,000,000` cap, CPU p95 under the 15 ms budget, see [Latency](#latency)) with behavioural cloning, curriculum PPO, and multi-agent league self-play. Both the training stack and the live loop share `contracts/state_schema.json` version `1.1.0` and `contracts/validators.py`, and `serve/policy_server.py` loads frozen `ClashRoyaleNet` checkpoints directly.
 
 The behavioural-cloning warm start of this stack learns from scripted teacher bots in the simulator (`generate_teacher_dataset` in `scripts/run_all_ablations.py`), not from recorded human matches. Recorded Training Camp matches feed the original stack's labelling (`data/state_action_inferrer.py`).
 
