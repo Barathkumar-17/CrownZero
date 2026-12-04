@@ -179,7 +179,9 @@ class SubmissionVerifier:
 
         note_path = logs / "NOTE.md" if logs.is_dir() else None
         note = note_path.read_text(encoding="utf-8").strip() if note_path and note_path.is_file() else None
-        text = SubmissionVerifier.render_report(table, source, measured, note)
+        latency_path = logs / "LATENCY.md" if logs.is_dir() else None
+        latency = latency_path.read_text(encoding="utf-8").strip() if latency_path and latency_path.is_file() else None
+        text = SubmissionVerifier.render_report(table, source, measured, note, latency)
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(text, encoding="utf-8")
         print(f"report: {report_path}")
@@ -907,7 +909,11 @@ class SubmissionVerifier:
 
     @staticmethod
     def render_report(
-        table: dict[str, dict[str, str]], source: str, measured: dict[str, str | None], note: str | None = None
+        table: dict[str, dict[str, str]],
+        source: str,
+        measured: dict[str, str | None],
+        note: str | None = None,
+        latency: str | None = None,
     ) -> str:
         lines = ["# Benchmark report", ""]
         lines.append("| Run | " + " | ".join(SubmissionVerifier.METRICS) + " |")
@@ -931,6 +937,8 @@ class SubmissionVerifier:
             value = measured.get(key)
             lines.append(f"| {key} | {value if value else 'missing'} |")
         lines.append("")
+        if latency:  # hand-written latency text from audit/logs/LATENCY.md
+            lines.extend([latency, ""])
         return "\n".join(lines)
 
 
