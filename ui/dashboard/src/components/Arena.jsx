@@ -103,8 +103,10 @@ export default function Arena({ board, heat, zone, plays }) {
   const max = flat.reduce((m, v) => (v > m ? v : m), 0)
   const cells = Array.from({ length: 96 }, (_, i) => flat[i] ?? 0)
   const [r, c] = zone || [0, 0]
+  const nUnits = board?.units?.length || 0
+  const label = `Battle arena. ${nUnits} unit${nUnits === 1 ? '' : 's'} on the board. ${zone ? `The policy places at row ${r + 1}, column ${c + 1} of the 8 by 12 grid on our half.` : 'No placement yet.'}`
   return (
-    <div className="cr-arena">
+    <div className="cr-arena" role="img" aria-label={label}>
       <Base />
       <div className="cr-arena__heat">{cells.map((v, i) => <i key={i} style={heatStyle(v, max)} />)}</div>
       {(plays || []).slice(1, 3).map((p, i) => <div key={i} className={`cr-arena__rank cr-arena__rank--${i + 2}`} style={{ '--r': p.zone[0], '--c': p.zone[1] }} />)}

@@ -14,7 +14,7 @@ export function niceMax(v, step = 0.5) { return Math.max(step, Math.ceil((v * 1.
 // smooth = passes of a 3-point moving average applied to the drawn line only (hover still reads raw values).
 const smoothen = (d, n) => { let a = d; for (let p = 0; p < n; p++) a = a.map((v, i) => (a[Math.max(0, i - 1)] + v + a[Math.min(a.length - 1, i + 1)]) / 3); return a }
 
-export default function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.toFixed(1), h = 120, legend, xlabels = true, smooth = 0 }) {
+export default function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.toFixed(1), h = 120, legend, xlabels = true, smooth = 0, label }) {
   if (smooth) series = series.map((s) => ({ ...s, raw: s.data, data: smoothen(s.data, smooth) }))
   const ref = useRef(null)
   const [hover, setHover] = useState(null)
@@ -23,6 +23,8 @@ export default function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.to
   const Yf = (v) => 1 - (Math.min(hi, Math.max(lo, v)) - lo) / span
   const main = series[series.length - 1]
   const yt = ticks || [hi, lo]
+  const lastVal = main.data.length ? main.data[main.data.length - 1] : null
+  const desc = label ? `${label}. ${lastVal == null ? 'No data yet.' : `Latest ${fmt(lastVal)}.`} Last 30 seconds.` : undefined
   const poly = (d) => d.map((v, i) => `${(Xf(i, d.length) * 300).toFixed(1)},${(Yf(v) * 100).toFixed(1)}`).join(' ')
   const clip = main.data.length > 1
     ? `polygon(${Xf(0, main.data.length) * 100}% 100%, ${main.data.map((v, i) => `${(Xf(i, main.data.length) * 100).toFixed(2)}% ${(Yf(v) * 100).toFixed(2)}%`).join(', ')}, 100% 100%)`
@@ -44,7 +46,7 @@ export default function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.to
       {legend && <div className="chart__legend">{legend.map(([t, tone]) => <span key={t} className={`key key--${tone}`}>{t}</span>)}</div>}
       <div className={`chart__body${yt.length ? '' : ' no-y'}`} style={{ gridTemplateRows: `${h}px auto` }}>
         {yt.length > 0 && <div className="chart__y">{yt.map((t, i) => <span key={i}>{fmt(t)}</span>)}</div>}
-        <div className="chart__plot" ref={ref} onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
+        <div className="chart__plot" ref={ref} role={desc ? 'img' : undefined} aria-label={desc} onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
           {yt.map((t, i) => <div key={i} className="chart__grid" style={{ top: `${Yf(t) * 100}%` }} />)}
           <div className="chart__area" style={{ clipPath: clip }} />
           <svg viewBox="0 0 300 100" preserveAspectRatio="none">

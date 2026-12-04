@@ -29,7 +29,7 @@ export function WinProbCard({ hist }) {
   return (
     <Card title="Win probability" aside="last 30 s" className="card--wide winprob-card">
       <div className="big"><span key={pct}>{pct ?? '–'}</span><small>%</small><Delta data={hist.win} scale={100} unit=" pt" /></div>
-      <Chart series={[{ data: hist.win.map((x) => x * 100) }]} lo={0} hi={100} ticks={[100, 50, 0]} fmt={(x) => `${Math.round(x)}%`} h={168} smooth={2} />
+      <Chart series={[{ data: hist.win.map((x) => x * 100) }]} lo={0} hi={100} ticks={[100, 50, 0]} fmt={(x) => `${Math.round(x)}%`} h={168} smooth={2} label="Win probability" />
     </Card>
   )
 }
@@ -38,7 +38,7 @@ export function ElixirCard({ hist }) {
   return (
     <Card title="Elixir" aside="you vs enemy estimate" className="elixir-card">
       <div className="big"><span>{last(hist.mine) == null ? '–' : last(hist.mine).toFixed(1)}</span><small>you</small></div>
-      <Chart series={[{ data: hist.enemy, tone: 'soft' }, { data: hist.mine }]} lo={0} hi={10} ticks={[10, 5, 0]} fmt={(x) => x.toFixed(0)} h={168} legend={[['You', 'main'], ['Enemy', 'soft']]} />
+      <Chart series={[{ data: hist.enemy, tone: 'soft' }, { data: hist.mine }]} lo={0} hi={10} ticks={[10, 5, 0]} fmt={(x) => x.toFixed(0)} h={168} legend={[['You', 'main'], ['Enemy', 'soft']]} label="Your elixir, with the enemy's estimated elixir" />
     </Card>
   )
 }
@@ -57,7 +57,7 @@ export function EnemyElixirTile({ hist }) {
   const v = last(hist.enemy)
   return (
     <Tile title="Enemy elixir" aside="estimate" value={v == null ? '–' : clamp(v, 0, 10).toFixed(1)} unit="/ 10" delta={<Delta data={hist.enemy} digits={1} />}>
-      <Chart series={[{ data: hist.enemy }]} lo={0} hi={10} ticks={[]} h={56} xlabels={false} fmt={(x) => x.toFixed(1)} />
+      <Chart series={[{ data: hist.enemy }]} lo={0} hi={10} ticks={[]} h={56} xlabels={false} fmt={(x) => x.toFixed(1)} label="Estimated enemy elixir" />
     </Tile>
   )
 }
