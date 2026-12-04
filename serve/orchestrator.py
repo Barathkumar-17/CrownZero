@@ -29,12 +29,15 @@ from serve.watchdogs import FrameFallback
 HOST, STATE_PORT = "127.0.0.1", 8765
 ACTION_URL = "ws://127.0.0.1:8766"
 ACTION_WAIT_S = 0.25     # no action by then = no play this tick
+RETRY_S = 2.0            # pause between attempts to start a source, e.g. until the phone is plugged in
 MAX_STALE_S = 2.0        # after this a frozen source publishes nothing
 # Browsers may only connect from the dashboard dev/preview servers; None = non-browser clients.
 ORIGINS = [None] + [f"http://{h}:{p}" for h in ("127.0.0.1", "localhost") for p in (4173, 5173)]
 
 
 class PhoneSource:
+    left = 0  # match timer at the last readable frame
+
     def __init__(self, live: bool):
         from vision import adb_executor
         from vision.phone_capture import PhoneCapture
@@ -48,10 +51,17 @@ class PhoneSource:
         im, ts, stale = self.cap.get(timeout=0.1)  # leaves room for extraction inside the 150 ms budget
         if stale:
             raise TimeoutError("no new phone frame")
-        state = self.state = self.ex(im)
+        from vision.state_extractor import MATCH_S
+        state = self.ex(im)
+        # next match; overtime starts at 2:00 or less, and a timer above the match length is a misread
+        if state and self.left and max(120, self.left + 30) < state["time_left"] <= MATCH_S:
+            self.ex = self.new_extractor()
+            state = self.ex(im)
+        self.left = state["time_left"] if state else self.left
+        self.state = state
         self.misses = 0 if state else self.misses + 1
         if self.misses == 10:  # 5 s without a match timer: the next match starts clean
-            self.ex = self.new_extractor()
+            self.ex, self.left = self.new_extractor(), 0
         self.in_match = state is not None
         return self.message(state, ts) if state else {}
 
@@ -176,12 +186,13 @@ class Orchestrator:
         self.plays += await asyncio.to_thread(source.act, action)
 
     async def run(self) -> None:
-        source, receiver = None, asyncio.create_task(self._actions())
+        source, retry_at, receiver = None, 0.0, asyncio.create_task(self._actions())
+        start_errors: dict[str, str] = {}  # last start failure per source, printed once until it changes
         try:
             async with serve(self._client, HOST, self.port, origins=ORIGINS):
                 next_t = time.monotonic()
                 while True:
-                    if self.wanted != self.current:
+                    if self.wanted != self.current or not source and time.monotonic() >= retry_at:
                         name = self.wanted
                         if source:
                             await asyncio.to_thread(source.close)
@@ -189,9 +200,14 @@ class Orchestrator:
                         try:
                             source = await asyncio.to_thread(self.sources[name], self.live)
                         except Exception as e:  # e.g. simulator missing: keep serving so a switch back works
-                            print(f"[orchestrator] cannot start {name}: {e!r}", flush=True)
+                            if start_errors.get(name) != repr(e):
+                                start_errors[name] = repr(e)
+                                print(f"[orchestrator] cannot start {name}, retrying every {RETRY_S:g} s: {e!r}", flush=True)
+                            retry_at = time.monotonic() + RETRY_S
                         self.current, fallback = name, FrameFallback()
-                        print(f"[orchestrator] source={name} taps={'LIVE' if self.live else 'dry-run'}", flush=True)
+                        if source:
+                            start_errors.pop(name, None)
+                            print(f"[orchestrator] source={name} taps={'LIVE' if self.live else 'dry-run'}", flush=True)
                     if source:
                         try:
                             await self._tick(source, fallback)

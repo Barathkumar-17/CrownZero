@@ -5,7 +5,7 @@
   python vision/state_extractor.py overlay IMAGE OUT_PNG        draw calibration boxes
 Unreadable values are listed in `uncertain`, never silently trusted.
 """
-import base64, json, sys, time
+import base64, json, subprocess, sys, time
 from collections import Counter
 from pathlib import Path
 import cv2
@@ -17,8 +17,9 @@ from contracts.validators import SCHEMA, ContractError, validate_state_message
 
 CAL = json.loads((HERE / "calibration.json").read_text())
 LOCKED = {c["name"]: c["id"] for c in SCHEMA["deck_config"]["cards"]}
+COST = {c["name"]: c["cost"] for c in SCHEMA["deck_config"]["cards"]}
 TOWERS = ["ally_left", "ally_right", "ally_king", "enemy_left", "enemy_right", "enemy_king"]  # global_vector 13..18
-MATCH_S, PLAY_NORM_S = 180.0, 10.0  # Barath's values, not written into state_schema.json yet; time = seconds elapsed
+MATCH_S, PLAY_NORM_S = 180.0, 10.0  # seconds; the normalisations in state_schema.json (global_vector 1 and 19)
 TROOP_FIELDS = [f"spatial_{i}" for i in range(12)]
 
 
@@ -72,7 +73,7 @@ class Extractor:
     def __init__(self):
         z = np.load(HERE / "templates.npz")
         self.digits, self.digit_labels = z["digits"], z["digit_labels"]
-        self.cards, self.names, self.costs = z["cards"], [str(n) for n in z["card_names"]], z["card_costs"]
+        self.cards, self.names = z["cards"], [str(n) for n in z["card_names"]]
         self.hp = dict.fromkeys(TOWERS, 1.0)
         self.gone = dict.fromkeys(TOWERS, 0)
         self.slots, self.last_play, self.ref = [None] * 4, 0, None  # last_play in seconds since the match began
@@ -172,8 +173,8 @@ class Extractor:
                 g[4 + i] = -1
                 unc += [f"global_{4 + i}", f"global_{8 + i}"]
             else:
-                g[4 + i], g[8 + i] = LOCKED[self.names[k]], self.costs[k] / 10
-                mask[1 + i] = self.costs[k] <= elixir
+                g[4 + i], g[8 + i] = LOCKED[self.names[k]], COST[self.names[k]] / 10
+                mask[1 + i] = COST[self.names[k]] <= elixir
         g[12] = LOCKED.get(self.names[nxt], -1) if nxt is not None else -1
         if g[12] < 0:
             unc.append("global_12")
@@ -262,8 +263,14 @@ def overlay(im):
 
 def live(out, max_s=170.0):
     from vision.phone_capture import PhoneCapture
+    from vision.tap_logger import TapLogger
     out = Path(out)
     (out / "frames").mkdir(parents=True, exist_ok=False)
+    try:
+        taps = TapLogger(out / "taps.jsonl")
+    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+        taps = None
+        print(f"WARNING recording without finger taps: {e}", flush=True)
     cap, ex, rows, ms = PhoneCapture(), Extractor(), [], []
     t0, tick, miss = time.time(), 0, 0
     try:
@@ -278,17 +285,24 @@ def live(out, max_s=170.0):
                     miss += 1
                     continue
                 miss = 0
+                msg = message(s, ts)
+                if bad := contract_errors([msg]):  # a bad state never reaches the files
+                    print(f"skipped a state: {list(bad)}", flush=True)
+                    continue
                 ms.append((time.time() - a) * 1000)
                 now = int(time.time() * 1000)
                 cv2.imwrite(str(out / f"frames/{len(rows):04d}.png"), cv2.cvtColor(im, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_PNG_COMPRESSION, 1])
-                fj.write(json.dumps(message(s, ts)) + "\n")
+                fj.write(json.dumps(msg) + "\n")
                 fr.write(json.dumps({"i": len(rows), "decision_ms": now, "frame_ms": ts, "stale": bool(stale), "time_left_s": s["time_left"],
                                      "cards": s["cards"], "uncertain_fields": s["uncertain"]}) + "\n")
                 rows.append((s["spatial"], s["glob"], s["card_mask"], s["tile_mask"], ts, stale))
     finally:
         cap.close()
+        if taps:
+            taps.close()
     if not rows:
         sys.exit("no match frames seen")
+    print(f"finger lifts logged: {taps.count if taps else 'none, see the warning above'}")
     print(f"extract_p95={np.percentile(ms, 95):.1f}ms")
     return save(out, rows)
 
