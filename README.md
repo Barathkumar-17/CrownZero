@@ -27,7 +27,7 @@ pip install -r requirements.txt
 python scripts/run_demo.py
 ```
 
-Open http://127.0.0.1:8080 (the script opens it for you). Ctrl+C stops everything. The demo plays `stable_release/v3-beast/model.pt`, the best checkpoint of the full training run (see [Full ablation run](#full-ablation-run-dec-4) for how well it does). `python scripts/run_demo.py --check` only checks that the files are in place. `--checkpoint stable_release/v4-frozen/model.pt` plays the quick test run instead.
+Open http://127.0.0.1:8080 (the script opens it for you). Ctrl+C stops everything. The demo plays `stable_release/v4-frozen/model.pt`. That is a quick test run (256 logged steps per ablation), not a trained policy, so expect weak play. `python scripts/run_demo.py --check` only checks that the files are in place.
 
 On macOS the pinned `torch==...+cpu` build is not published. If `pip install` fails there, install `torch` from PyPI first, then the other lines of `requirements.txt`.
 
@@ -191,7 +191,7 @@ The repository holds two stacks that share `vision/`, `contracts/` and `data/`. 
 | Training | `ml/train_bc_league.py`, `ml/train_ppo_league.py`, `ml/finetune_live.py` | `ml/train_bc.py`, `ml/train_ppo.py` |
 | Simulator | `sim/league_env.py`, `sim/league_opponents.py`, `sim/league_domain_rand.py` | `sim/env_wrapper.py` (RoyaleSim), `sim/scripted_opponents.py` |
 | Serving | `serve/league_orchestrator.py`, `serve/league_policy_server.py`, `serve/league_watchdogs.py` | `serve/orchestrator.py`, `serve/policy_server.py`, `serve/watchdogs.py` |
-| Checkpoints | `stable_release/v3-beast/` (full run), `stable_release/v4-frozen/` (quick run) | `checkpoints/` |
+| Checkpoints | `stable_release/v4-frozen/` (quick test run, not trained) | `checkpoints/` |
 | Dashboard feed | Yes, `serve/league_orchestrator.py` and `serve/mock_publisher.py` | No |
 | One command | `python scripts/run_demo.py` | The commands in [Quick start](#quick-start) |
 
