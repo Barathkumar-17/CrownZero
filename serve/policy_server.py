@@ -150,6 +150,7 @@ def main() -> None:
     p.add_argument("--state-url", default=STATE_URL)
     p.add_argument("--port", type=int, default=PORT)
     a = p.parse_args()
+    torch.set_num_threads(min(4, os.cpu_count() or 1))  # one thread per core took 70 ms instead of 2 when the laptop was busy
     try:
         asyncio.run(run(Policy(a.model), a.state_url, port=a.port))
     except KeyboardInterrupt:

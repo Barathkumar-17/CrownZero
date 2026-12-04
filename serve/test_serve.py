@@ -2,6 +2,7 @@
 import asyncio
 import json
 import socket
+import sys
 import time
 from types import SimpleNamespace
 
@@ -249,7 +250,7 @@ def test_phone_plugged_in_late_is_picked_up(make_policy, monkeypatch):
 
 def test_capture_restarts_when_the_link_goes_silent(monkeypatch):
     from vision import phone_capture as pc
-    monkeypatch.setattr(pc, "SILENT_S", .3, raising=False)
+    monkeypatch.setattr(pc, "SILENT_S", 1, raising=False)  # longer than a process takes to start
     monkeypatch.setattr(pc, "W", 32)
     monkeypatch.setattr(pc, "H", 32)
     real, started = pc.subprocess.Popen, []
@@ -257,10 +258,10 @@ def test_capture_restarts_when_the_link_goes_silent(monkeypatch):
     def popen(cmd, **kw):  # one picture, then nothing, and the pipe stays open
         if cmd[0] == "adb":
             started.append(1)
-            return real(["sleep", "30"], **kw)
-        return real(["sh", "-c", "head -c 3072 /dev/urandom; exec sleep 30"], **kw)
+            return real([sys.executable, "-c", "import time; time.sleep(30)"], **kw)
+        return real([sys.executable, "-c", "import os, time; os.write(1, os.urandom(3072)); time.sleep(30)"], **kw)
     monkeypatch.setattr(pc.subprocess, "Popen", popen)
-    cap, end, fresh = pc.PhoneCapture(), time.time() + 5, 0
+    cap, end, fresh = pc.PhoneCapture(), time.time() + 20, 0
     while fresh < 3 and time.time() < end:
         fresh += not cap.get(.1)[2]
     cap.close()
