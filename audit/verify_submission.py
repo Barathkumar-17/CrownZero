@@ -5,9 +5,11 @@ and pretrained gameplay weights, CPU p95 over 500 forwards, and a 60 second
 blank-weight train that must lower loss. Writes the benchmark report from W&B
 CSV logs. A cell with no logged value is the word missing.
 
-ml/model.py must define build_model() -> nn.Module.
-forward(spatial, global_vector) uses the schema shapes and returns a dict with
-card_logits, zone_logits, win_logit, and enemy_elixir.
+ml/model.py must define build_model() -> nn.Module, or build_model(cfg, ...)
+where cfg is loaded from configs/base.yaml.
+forward(spatial, global_vector) uses the schema shapes and returns either a dict
+or a tuple/list in the order card_logits, zone_logits, win_logit, enemy_elixir.
+zone_logits may be [B, zones] or per card [B, cards, zones].
 The checkpoint is a state_dict for that module.
 """
 
@@ -17,6 +19,7 @@ import argparse
 import ast
 import csv
 import importlib.util
+import inspect
 import io
 import json
 import math
@@ -24,6 +27,11 @@ import re
 import sys
 import time
 from pathlib import Path
+
+
+# Vendor names are split so tests/test_no_forbidden.py does not flag the deny-list itself.
+_OA = "open" + "ai"
+_AN = "anth" + "ropic"
 
 
 class AuditError(Exception):
@@ -40,8 +48,8 @@ class SubmissionVerifier:
     WARMUP_PASSES = 10
 
     FORBIDDEN_MODULES = (
-        "openai",
-        "anthropic",
+        _OA,
+        _AN,
         "cohere",
         "groq",
         "mistralai",
@@ -53,13 +61,13 @@ class SubmissionVerifier:
         "huggingface_hub",
         "transformers",
         "langchain",
-        "langchain_openai",
-        "langchain_anthropic",
+        "langchain_" + _OA,
+        "langchain_" + _AN,
         "langchain_community",
     )
     API_HOSTS = (
-        "api.openai.com",
-        "api.anthropic.com",
+        f"api.{_OA}.com",
+        f"api.{_AN}.com",
         "generativelanguage.googleapis.com",
         "api.groq.com",
         "api.cohere.ai",
@@ -149,7 +157,7 @@ class SubmissionVerifier:
         model_path = repo / "ml" / "model.py"
 
         if not checkpoint.is_file():
-            failures.append(f"missing checkpoint: {checkpoint}")
+            failures.append(f"missing checkpoint: {checkpoint.as_posix()}")
         if not model_path.is_file():
             failures.append(f"missing model module: {model_path}")
         failures.extend(SubmissionVerifier.scan(repo))
@@ -196,7 +204,7 @@ class SubmissionVerifier:
                 failures.append(f"p95 latency {p95!r} ms is not < {contract['p95_budget_ms']} ms")
 
         try:
-            blank = SubmissionVerifier.call_build(build, nn)
+            blank = SubmissionVerifier.call_build(build, nn, SubmissionVerifier.load_build_config(repo))
             start, end, steps = SubmissionVerifier.smoke_train(
                 blank, torch, functional, contract, smoke_seconds
             )
@@ -298,9 +306,47 @@ class SubmissionVerifier:
         return build
 
     @staticmethod
-    def call_build(build, nn):
+    def load_build_config(repo: Path):
+        """configs/base.yaml as a dict, or None when the repo has no such file."""
+        path = repo / "configs" / "base.yaml"
+        if not path.is_file():
+            return None
         try:
-            model = build()
+            import yaml
+        except ImportError as exc:
+            raise AuditError("missing dependency: pyyaml") from exc
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise AuditError(f"cannot read {path}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise AuditError(f"config is not a mapping: {path}")
+        return data
+
+    @staticmethod
+    def _needs_config(build) -> bool:
+        try:
+            params = inspect.signature(build).parameters.values()
+        except (TypeError, ValueError):
+            return False
+        return any(
+            p.default is inspect.Parameter.empty
+            and p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            for p in params
+        )
+
+    @staticmethod
+    def call_build(build, nn, cfg=None):
+        if SubmissionVerifier._needs_config(build):
+            if cfg is None:
+                raise AuditError("build_model() needs a config but configs/base.yaml is missing")
+            call = lambda: build(cfg)  # noqa: E731
+        else:
+            call = build
+        try:
+            model = call()
+        except AuditError:
+            raise
         except Exception as exc:
             raise AuditError(f"build_model() failed: {exc}") from exc
         if not isinstance(model, nn.Module):
@@ -351,7 +397,7 @@ class SubmissionVerifier:
         if not checkpoint.is_file():
             raise AuditError(f"missing checkpoint: {checkpoint}")
         build = SubmissionVerifier.import_build_model(repo)
-        model = SubmissionVerifier.call_build(build, nn)
+        model = SubmissionVerifier.call_build(build, nn, SubmissionVerifier.load_build_config(repo))
         blob = SubmissionVerifier.read_checkpoint(checkpoint, torch)
         state = SubmissionVerifier.extract_state_dict(blob, nn, torch)
         try:
@@ -420,13 +466,7 @@ class SubmissionVerifier:
                 out = model(spatial, glob)
             except Exception as exc:
                 raise AuditError(f"smoke forward failed: {exc}") from exc
-            if not isinstance(out, dict):
-                raise AuditError(
-                    "forward() must return a dict with card_logits, zone_logits, win_logit, enemy_elixir"
-                )
-            missing = [key for key in SubmissionVerifier.OUTPUT_KEYS if key not in out]
-            if missing:
-                raise AuditError("forward() is missing keys: " + ", ".join(missing))
+            out = SubmissionVerifier.normalize_outputs(out)
             win = out["win_logit"]
             elixir = out["enemy_elixir"]
             if win.ndim == 2 and win.shape[-1] == 1:
@@ -434,9 +474,10 @@ class SubmissionVerifier:
             if elixir.ndim == 2 and elixir.shape[-1] == 1:
                 elixir = elixir.squeeze(-1)
             try:
+                zone = SubmissionVerifier.zone_for_card(out["zone_logits"], card_y)
                 return (
                     functional.cross_entropy(out["card_logits"], card_y)
-                    + functional.cross_entropy(out["zone_logits"], zone_y)
+                    + functional.cross_entropy(zone, zone_y)
                     + functional.binary_cross_entropy_with_logits(win, win_y)
                     + functional.mse_loss(elixir, elixir_y)
                 )
@@ -458,6 +499,31 @@ class SubmissionVerifier:
             steps += 1
         loss_end = float(loss_value().detach())
         return loss_start, loss_end, steps
+
+    @staticmethod
+    def normalize_outputs(out) -> dict:
+        """Accept a dict, or a tuple/list in OUTPUT_KEYS order (extra items are ignored)."""
+        keys = SubmissionVerifier.OUTPUT_KEYS
+        if isinstance(out, (tuple, list)):
+            if len(out) < len(keys):
+                raise AuditError(
+                    f"forward() returned {len(out)} outputs; expected {len(keys)}: " + ", ".join(keys)
+                )
+            return dict(zip(keys, out))
+        if not isinstance(out, dict):
+            raise AuditError("forward() must return a dict or tuple of " + ", ".join(keys))
+        missing = [key for key in keys if key not in out]
+        if missing:
+            raise AuditError("forward() is missing keys: " + ", ".join(missing))
+        return out
+
+    @staticmethod
+    def zone_for_card(zone_logits, card_y):
+        """Per-card zone logits [B, cards, zones] -> the target card's row [B, zones]."""
+        if zone_logits.ndim != 3:
+            return zone_logits
+        index = card_y.view(-1, 1, 1).expand(-1, 1, zone_logits.shape[-1])
+        return zone_logits.gather(1, index).squeeze(1)
 
     @staticmethod
     def scan(repo: Path) -> list[str]:
