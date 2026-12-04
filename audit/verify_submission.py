@@ -168,6 +168,8 @@ class SubmissionVerifier:
             failures.append(f"missing model module: {model_path}")
         failures.extend(SubmissionVerifier.scan(repo))
         table, source, log_failures = SubmissionVerifier.load_wandb(logs)
+        if source != "missing":
+            source = SubmissionVerifier._relative(repo, logs)  # no local absolute path in the committed report
         failures.extend(log_failures)
 
         if checkpoint.is_file() and model_path.is_file():

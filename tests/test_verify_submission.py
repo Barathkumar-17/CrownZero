@@ -466,6 +466,30 @@ class VerifierTests(unittest.TestCase):
             self.assertIn("| parameter_count | missing |", text)
             self.assertIn("Source: missing", text)
 
+    def test_cli_report_source_is_repo_relative(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "BENCHMARK_REPORT.md"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "--checkpoint",
+                    "stable_release/does-not-exist/model.pt",
+                    "--report",
+                    str(report),
+                    "--logs",
+                    str(REPO / "audit" / "logs"),
+                ],
+                cwd=REPO,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            text = report.read_text(encoding="utf-8")
+            self.assertIn("Source: audit/logs", text)
+            self.assertNotIn(str(REPO.resolve()), text)
+            self.assertNotIn(REPO.resolve().as_posix(), text)
+
     def _write_tree(self, root: Path, model_src: str, serve_src: str) -> Path:
         torch, _nn, _functional = self.verifier.import_torch()
         ml = root / "ml"
