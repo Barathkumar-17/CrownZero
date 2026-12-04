@@ -12,7 +12,7 @@ from typing import Any, Dict, Optional, Tuple
 import torch
 from torch import Tensor, nn
 
-DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "configs" / "base.yaml"
+DEFAULT_CONFIG = Path(__file__).resolve().parent / "configs" / "base.yaml"
 
 
 def load_config(path: str | Path = DEFAULT_CONFIG) -> Dict[str, Any]:
