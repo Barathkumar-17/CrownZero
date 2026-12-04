@@ -579,3 +579,34 @@ def test_main_shuts_down_children_on_stop_signal(tmp_path, monkeypatch, sig_name
     proc = created[0].children["steady"].proc
     assert proc.poll() is not None, "child orphaned after stop signal"
     assert signal.getsignal(sig) is before
+
+
+def test_supervisor_start_twice_does_not_duplicate_children(tmp_path, monkeypatch):
+    from serve.watchdogs import Supervisor
+
+    spawned = []  # every Popen the supervisor creates, so cleanup cannot miss one
+    real_spawn = Supervisor._spawn
+
+    def counting_spawn(self, child):
+        real_spawn(self, child)
+        if child.proc is not None:
+            spawned.append(child.proc)
+
+    monkeypatch.setattr(Supervisor, "_spawn", counting_spawn)
+    sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+    sup = Supervisor({"alpha": sleeper, "beta": sleeper}, log_dir=tmp_path)
+    try:
+        sup.start()
+        first = {n: c.proc for n, c in sup.children.items()}
+        assert len(spawned) == 2
+        sup.start()
+        assert len(spawned) == 2, "second start() spawned duplicate children"
+        for n, c in sup.children.items():
+            assert c.proc is first[n] and c.proc.poll() is None
+    finally:
+        sup.shutdown(grace_s=1.0)
+        for p in spawned:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=5)
+    assert all(p.poll() is not None for p in spawned)

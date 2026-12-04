@@ -157,6 +157,8 @@ class Supervisor:
     def start(self) -> None:
         with self._lock:
             for child in self.children.values():
+                if child.proc is not None and child.proc.poll() is None:
+                    continue  # already running: a second start() must not orphan it
                 self._spawn(child)
 
     def check_once(self) -> list[str]:
