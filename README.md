@@ -15,7 +15,7 @@ A compact deep learning agent, built from blank weights, that plays Clash Royale
 
 ## Judge quick start (no phone needed)
 
-Needs Python 3.12. Runs the simulator, the trained league policy and the dashboard on your machine. Nothing is downloaded at run time and no phone is used.
+Needs Python 3.12. Runs the simulator, the league policy and the dashboard on your machine. Nothing is downloaded at run time and no phone is used.
 
 ```bash
 python -m venv .venv
@@ -311,7 +311,7 @@ Record a match for training (states, frames and finger taps):
 
 ## Which files are live
 
-The repository holds two stacks that share `vision/`, `contracts/` and `data/`. The submission model is **ClashRoyaleNet**, trained and served by the league stack.
+The repository holds two stacks that share `vision/`, `contracts/` and `data/`. The submission model is **ClashRoyaleNet**, built and served by the league stack. The shipped checkpoint is untrained.
 
 | | League stack (submission) | Original stack (earlier, kept for the phone loop) |
 |---|---|---|
@@ -370,5 +370,9 @@ CI (`.github/workflows/tests.yml`) runs pytest on Linux and Windows. Run `ruff c
 | [@bowsii](https://github.com/bowsii) | Model and training |
 | [@Hexraei](https://github.com/Hexraei) | Phone vision, simulator, serving loop |
 | [@SriyazhiniS](https://github.com/SriyazhiniS) | Match data and benchmarks |
+
+## License
+
+MIT, see [LICENSE](LICENSE).
 
 Clash Royale is a trademark of Supercell. This is an unofficial research project with no affiliation to Supercell.
