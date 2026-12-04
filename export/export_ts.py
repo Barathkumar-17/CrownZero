@@ -87,6 +87,7 @@ def export(
     ckpt: Optional[str | Path] = None,
     out_dir: str | Path = ROOT / "checkpoints",
     model: Optional[SpatialPolicyNet] = None,
+    extra_meta: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     m = cfg["model"]
     if model is None:
@@ -153,6 +154,7 @@ def export(
         "masks_applied_in_model": False,
         "gru_state": "reset to zeros on every forward() call",
         "loaded_forward_ms_batch1": round(ms, 4),
+        **(extra_meta or {}),
     }
     json_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
     size_mb = pt_path.stat().st_size / 1e6
