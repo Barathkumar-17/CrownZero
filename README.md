@@ -12,6 +12,25 @@ A compact deep learning agent, built from blank weights, that plays Clash Royale
 | External AI APIs | None, at training or inference time |
 | Hand-coded strategy | None. Only legality masking (elixir and placement rules). |
 
+## Judge quick start (no phone needed)
+
+Needs Python 3.12. Runs the simulator, the trained league policy and the dashboard on your machine. Nothing is downloaded at run time and no phone is used.
+
+```bash
+python -m venv .venv
+```
+
+Activate it. macOS and Linux: `source .venv/bin/activate`. Windows (PowerShell): `.venv\Scripts\Activate.ps1`. Windows (cmd): `.venv\Scripts\activate.bat`.
+
+```bash
+pip install -r requirements.txt
+python scripts/run_demo.py
+```
+
+Open http://127.0.0.1:8080 (the script opens it for you). Ctrl+C stops everything. The demo plays `stable_release/v3-beast/model.pt`, the best checkpoint of the full training run (see [Full ablation run](#full-ablation-run-dec-4) for how well it does). `python scripts/run_demo.py --check` only checks that the files are in place. `--checkpoint stable_release/v4-frozen/model.pt` plays the quick test run instead.
+
+On macOS the pinned `torch==...+cpu` build is not published. If `pip install` fails there, install `torch` from PyPI first, then the other lines of `requirements.txt`.
+
 ## How it works
 
 ```mermaid
@@ -59,7 +78,7 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 | Real card play on a phone (Training Camp) | Valkyrie played to zone [5, 5]; it landed within about 1 tile and elixir dropped from 10 to 6 |
 | State extraction on a live match | 124 of 124 states passed the contract checks (61 s recording) |
 | Deck recognition | All 8 cards read correctly from a live hand |
-| Simulator speed | 14,000 to 20,000 steps/s with 64 environments; about 3,500 with one |
+| Simulator speed | Earlier README figure: 14,000 to 20,000 steps/s with 64 environments, about 3,500 with one. No script in the repo backed it, so treat it as unverified. Measure it with `python scripts/bench_sim.py` |
 | SpatialPolicyNet forward pass | p95 2.3 to 2.6 ms, laptop under heavy load, 4 threads |
 | State to action, full processes | p95 4.0 ms (max 38 ms) |
 | Policy server killed | Actions back in 1.0 to 1.5 s |
@@ -102,7 +121,7 @@ python -m serve.orchestrator --source local_sim
 
 ## Quick start
 
-Requires Python 3.12. Live play also needs `adb`, `ffmpeg` and an Android phone with USB debugging on. The dashboard needs Node.js.
+On Windows, replace `.venv/bin/python` with `.venv\Scripts\python` in every command below. Requires Python 3.12. Live play also needs `adb`, `ffmpeg` and an Android phone with USB debugging on. The dashboard needs Node.js.
 
 ```bash
 uv venv --python 3.12 .venv
@@ -160,6 +179,22 @@ Record a match for training (states, frames and finger taps):
 - `CONTRACT_MODEL.md`: how to load and call an exported `.pt` (the interface `serve/policy_server.py` loads).
 - `DATA_FORMAT.md`: the per-match `.npz` layout for real behavioural-cloning data. Switch from synthetic to real data with `synthetic: false` and `data_dir` in `ml/configs/bc.yaml`.
 
+## Which files are live
+
+The repository holds two stacks that share `vision/`, `contracts/` and `data/`. The submission model is **ClashRoyaleNet**, trained and served by the league stack.
+
+| | League stack (submission) | Original stack (earlier, kept for the phone loop) |
+|---|---|---|
+| Model | `ml/league_model.py`, ClashRoyaleNet, 888,521 parameters | `ml/model.py`, SpatialPolicyNet, 3,822,567 parameters |
+| Training | `ml/train_bc_league.py`, `ml/train_ppo_league.py`, `ml/finetune_live.py` | `ml/train_bc.py`, `ml/train_ppo.py` |
+| Simulator | `sim/league_env.py`, `sim/league_opponents.py`, `sim/league_domain_rand.py` | `sim/env_wrapper.py` (RoyaleSim), `sim/scripted_opponents.py` |
+| Serving | `serve/league_orchestrator.py`, `serve/league_policy_server.py`, `serve/league_watchdogs.py` | `serve/orchestrator.py`, `serve/policy_server.py`, `serve/watchdogs.py` |
+| Checkpoints | `stable_release/v3-beast/` (full run), `stable_release/v4-frozen/` (quick run) | `checkpoints/` |
+| Dashboard feed | Yes, `serve/league_orchestrator.py` and `serve/mock_publisher.py` | No |
+| One command | `python scripts/run_demo.py` | The commands in [Quick start](#quick-start) |
+
+The phone commands in Quick start use the original stack's loop. `serve/league_orchestrator.py --source usb_phone` also drives a phone with a ClashRoyaleNet checkpoint, in dry-run unless `--live-adb` is given. Nothing was deleted because the original stack's tests and the phone loop still import it.
+
 ## Repository layout
 
 | Path | Contents |
@@ -175,7 +210,19 @@ Record a match for training (states, frames and finger taps):
 | `checkpoints/` | Exported TorchScript models, each with a JSON sidecar |
 | `audit/` | Submission checker: parameter cap, banned imports and APIs, CPU latency, a short training run |
 | `ml/configs/` | `base.yaml`: model shapes, seeds and the parameter budget; `bc.yaml`: training |
-| `AGENT_MASTER_SPEC.md` | The rules every contributor and coding agent follows |
+| `docs/AGENT_MASTER_SPEC.md` | The rules every contributor and coding agent follows |
+| `scripts/` | `run_demo.py` (one-command demo), `bench_sim.py` (simulator speed), ablation, freeze and stress-test scripts |
+| `SECURITY.md` | Threat model: local only, dry-run default, safe model loading |
+
+## Testing
+
+```bash
+python -m pytest              # all tests, about 530; a few skip without our phone recordings
+ruff check .                  # lint: syntax errors, undefined names, unused imports
+python scripts/bench_sim.py   # simulator speed, not part of the test suite
+```
+
+CI (`.github/workflows/tests.yml`) runs pytest on Linux and Windows, ruff on Linux and `pip-audit` (informational). Pytest and ruff are configured in `pyproject.toml`. Not covered yet: the dashboard has no JavaScript tests, and there is no coverage report. Tests that need torch run on CPU. The phone path (`vision/`, `adb`) is tested on recorded frames, not on a live device.
 
 ## Rules we hold ourselves to
 
