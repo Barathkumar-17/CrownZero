@@ -96,7 +96,7 @@ Run the loop against the simulator, each command in its own terminal:
 
 ```bash
 .venv/bin/python -m serve.orchestrator --source local_sim
-.venv/bin/python -m serve.policy_server --model policy.pt
+.venv/bin/python -m serve.policy_server
 cd ui/dashboard && npm install && npm run dev
 ```
 
