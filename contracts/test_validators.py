@@ -442,7 +442,7 @@ def _free_port():
 
 
 def test_mock_publisher_websocket_2hz():
-    websockets = pytest.importorskip("websockets")
+    pytest.importorskip("websockets")
     from websockets.asyncio.client import connect
 
     port = _free_port()
