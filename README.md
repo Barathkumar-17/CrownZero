@@ -1,5 +1,7 @@
 # clash-royale-dl-model
 
+Live battle page: `ui/dashboard`.
+
 ## SpatialPolicyNet (Slice 1)
 
 Blank-weight CNN + GRU policy for a from-scratch Clash Royale agent. CPU-only, no pretrained weights, no external AI APIs.
