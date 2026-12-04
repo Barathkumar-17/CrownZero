@@ -233,6 +233,9 @@ def test_new_match_starts_clean_without_a_long_menu():
     for phone.im in (170, 3, 119, 60, 178, 177):  # match, overtime (the timer restarts at 2:00 or less), next match
         seen.append(phone.read()["reader"])
     assert seen == [1, 1, 1, 1, 2, 2]
+    for phone.im in (250, 176):  # a timer above the match length (OCR misread, e.g. 4:10) is not a new match
+        seen.append(phone.read()["reader"])
+    assert seen[-2:] == [2, 2]
 
 
 def test_phone_plugged_in_late_is_picked_up(make_policy, monkeypatch):

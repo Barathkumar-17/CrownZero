@@ -51,8 +51,10 @@ class PhoneSource:
         im, ts, stale = self.cap.get(timeout=0.1)  # leaves room for extraction inside the 150 ms budget
         if stale:
             raise TimeoutError("no new phone frame")
+        from vision.state_extractor import MATCH_S
         state = self.ex(im)
-        if state and self.left and state["time_left"] > max(120, self.left + 30):  # next match; overtime starts at 2:00 or less
+        # next match; overtime starts at 2:00 or less, and a timer above the match length is a misread
+        if state and self.left and max(120, self.left + 30) < state["time_left"] <= MATCH_S:
             self.ex = self.new_extractor()
             state = self.ex(im)
         self.left = state["time_left"] if state else self.left
@@ -185,6 +187,7 @@ class Orchestrator:
 
     async def run(self) -> None:
         source, retry_at, receiver = None, 0.0, asyncio.create_task(self._actions())
+        start_errors: dict[str, str] = {}  # last start failure per source, printed once until it changes
         try:
             async with serve(self._client, HOST, self.port, origins=ORIGINS):
                 next_t = time.monotonic()
@@ -197,10 +200,13 @@ class Orchestrator:
                         try:
                             source = await asyncio.to_thread(self.sources[name], self.live)
                         except Exception as e:  # e.g. simulator missing: keep serving so a switch back works
-                            print(f"[orchestrator] cannot start {name}, trying again: {e!r}", flush=True)
+                            if start_errors.get(name) != repr(e):
+                                start_errors[name] = repr(e)
+                                print(f"[orchestrator] cannot start {name}, retrying every {RETRY_S:g} s: {e!r}", flush=True)
                             retry_at = time.monotonic() + RETRY_S
                         self.current, fallback = name, FrameFallback()
                         if source:
+                            start_errors.pop(name, None)
                             print(f"[orchestrator] source={name} taps={'LIVE' if self.live else 'dry-run'}", flush=True)
                     if source:
                         try:
