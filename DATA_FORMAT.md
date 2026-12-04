@@ -12,7 +12,7 @@ Load it with `np.load(path, allow_pickle=False)`. `ml/bc_data.validate_npz` chec
 | `card_mask` | `[T, 5]` | bool | True = legal at that frame. Index 0 (wait) must be True. |
 | `zone_mask` | `[T, 96]` | bool | True = legal **troop** placement for the frame. Spells ignore it: a hand slot whose id in `global_vec[4..7]` is a spell may target all 96 zones (same rule as `serve/policy_server.legality`). The loader expands it to a per-card `[T, 5, 96]` mask. |
 | `win_label` | `[T]` | float32 | match outcome from our side, `1.0` = win, `0.0` = loss, `0.5` = unknown (a recording without `result.json`), same value on every frame |
-| `enemy_elixir` | `[T]` | float32 | enemy elixir **/ 10**, so 0.0..1.0. Same normalisation as `global_vec[0]` (`elixir_norm`). |
+| `enemy_elixir` | `[T]` | float32 | Enemy elixir **/ 10**, so 0.0..1.0. Same normalisation as `global_vec[0]` (`elixir_norm`). Phone recordings use a `0.5` placeholder because enemy elixir cannot be read from the screen. `ml/configs/bc_real.yaml` sets its loss weight to `0.0`. |
 
 Rules:
 - Every array has the same `T`, and `T > 0`.
