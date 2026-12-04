@@ -1,6 +1,8 @@
-# Behavioral-cloning warm-start config (ml/train_bc.py).
-# Switch to real data: set synthetic: false and point data_dir at a folder of
-# .npz matches in the DATA_FORMAT.md layout.
+# Behavioral-cloning warm-start config (ml/train_bc.py), synthetic data by default.
+# Real recordings: use ml/configs/bc_real.yaml (synthetic: false, a raw section
+# that builds data_dir from the recording folders, elixir loss weight 0).
+# Or set synthetic: false and point data_dir at a folder of .npz matches in the
+# DATA_FORMAT.md layout.
 model_config: ml/configs/base.yaml
 
 data_dir: data/synthetic

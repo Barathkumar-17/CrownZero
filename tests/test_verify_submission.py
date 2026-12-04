@@ -439,9 +439,11 @@ class VerifierTests(unittest.TestCase):
                     sys.executable,
                     str(SCRIPT),
                     "--checkpoint",
-                    "stable_release/v4-frozen/model.pt",
+                    "stable_release/does-not-exist/model.pt",
                     "--report",
                     str(report),
+                    "--logs",
+                    str(Path(tmp) / "no-logs"),
                 ],
                 cwd=REPO,
                 capture_output=True,
@@ -450,7 +452,7 @@ class VerifierTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 1)
             self.assertIn("missing checkpoint:", proc.stderr)
-            self.assertIn("stable_release/v4-frozen/model.pt", proc.stderr)
+            self.assertIn("stable_release/does-not-exist/model.pt", proc.stderr)
             self.assertNotIn("parameter_count:", proc.stdout)
             text = report.read_text(encoding="utf-8")
             self.assertIn("| Random | missing | missing | missing |", text)

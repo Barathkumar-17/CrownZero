@@ -1,0 +1,39 @@
+# Behavioral-cloning config on REAL recordings (ml/train_bc.py).
+# Needs recorded matches: none exist yet, so this run currently stops with
+# EmptyDataError naming the two raw folders. Synthetic smoke runs use bc.yaml.
+# Before training, data/real_matches.py converts every recording under raw.human_dir
+# and raw.yt_dir into one DATA_FORMAT.md .npz per match in data_dir.
+model_config: ml/configs/base.yaml
+
+data_dir: data/dataset_store/processed
+synthetic: false
+
+raw:
+  human_dir: data/dataset_store/human_matches
+  yt_dir: data/dataset_store/yt_frames
+
+epochs: 12
+batch_size: 64
+lr: 0.0003
+weight_decay: 0.0001
+grad_clip: 1.0
+val_split: 0.2             # fraction of MATCHES (not frames) held out
+seed: 0
+
+loss_weights:
+  card: 1.0
+  zone: 1.0
+  win: 0.25
+  elixir: 0.0              # enemy elixir is not observable on the phone: the label is a 0.5 placeholder
+class_balance: true        # inverse-frequency card-class weights from the train split
+
+wandb:
+  enabled: false
+  project: DL-Model
+  entity: Olympus
+  mode: offline
+
+ablation: 0
+name: bc_real
+run_name: "ablation{N}_{name}_seed{S}"
+out_dir: runs/

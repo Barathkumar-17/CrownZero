@@ -1,7 +1,7 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-logs/
+/logs/
 # raw captures show the player account
 vision/debug/
 data/dataset_store/phone_live_sample_*/
@@ -24,3 +24,9 @@ data/dataset_store/yt_frames/*
 # ML: generated synthetic data and training runs (never commit)
 data/synthetic/
 runs/
+
+# training outputs (audit/logs/ stays tracked: /logs/ above is anchored to the root)
+wandb/
+
+# the offline dashboard ships its prebuilt bundle (main tracks ui/dashboard/dist/)
+!/ui/dashboard/dist/
