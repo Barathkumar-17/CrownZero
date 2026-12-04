@@ -91,7 +91,7 @@ function Chart({ title, series, format }) {
   );
 }
 
-function Clip({ title, src }) {
+function Clip({ title, src, standIn }) {
   const ref = useRef(null);
   const [url, setUrl] = useState(src);
   const owned = useRef(null);
@@ -119,7 +119,7 @@ function Clip({ title, src }) {
 
   return (
     <figure>
-      <figcaption>{title}</figcaption>
+      <figcaption>{standIn && url === src ? `${title} (stand-in clip, not a real match)` : title}</figcaption>
       <video key={url} ref={ref} src={url} controls muted playsInline preload="auto" />
       <label className="file">
         Open local clip
@@ -131,6 +131,7 @@ function Clip({ title, src }) {
 
 export function Learning() {
   const [runs, setRuns] = useState(null);
+  const [sample, setSample] = useState(false);
   const [error, setError] = useState("");
   const [smoothing, setSmoothing] = useState(0.6);
 
@@ -145,7 +146,10 @@ export function Learning() {
         if (dead) return;
         const next = normalize(data);
         if (!next) setError("Metrics file has no runs.");
-        else setRuns(next);
+        else {
+          setRuns(next);
+          setSample(data.sample === true);
+        }
       })
       .catch(() => {
         if (!dead) setError("Could not read the metrics file.");
@@ -161,11 +165,13 @@ export function Learning() {
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const next = normalize(JSON.parse(String(reader.result)));
+        const data = JSON.parse(String(reader.result));
+        const next = normalize(data);
         if (!next) setError("That file has no loss, reward, and win_rate runs.");
         else {
           setError("");
           setRuns(next);
+          setSample(data.sample === true);
         }
       } catch {
         setError("That file is not JSON.");
@@ -211,18 +217,23 @@ export function Learning() {
         ) : null}
       </div>
       {error ? <p className="note">{error}</p> : null}
+      {runs && sample ? (
+        <p className="sample" role="status">
+          <strong>Sample data.</strong> These curves are made up to show the layout. No model has been trained yet.
+        </p>
+      ) : null}
       {runs ? (
         <div className="charts">
-          <Chart title="Loss" series={series("loss")} format={(v) => v.toFixed(2)} />
-          <Chart title="Reward" series={series("reward")} format={(v) => v.toFixed(2)} />
-          <Chart title="Win rate" series={series("winRate")} format={(v) => `${Math.round(v * 100)}%`} />
+          <Chart title={sample ? "Loss (sample data)" : "Loss"} series={series("loss")} format={(v) => v.toFixed(2)} />
+          <Chart title={sample ? "Reward (sample data)" : "Reward"} series={series("reward")} format={(v) => v.toFixed(2)} />
+          <Chart title={sample ? "Win rate (sample data)" : "Win rate"} series={series("winRate")} format={(v) => `${Math.round(v * 100)}%`} />
         </div>
       ) : (
         <p className="sub">{error ? "" : "Reading metrics…"}</p>
       )}
       <div className="clips">
-        <Clip title="Epoch 1" src="/learning/epoch1.mp4" />
-        <Clip title="Final" src="/learning/final.mp4" />
+        <Clip title="Epoch 1" src="/learning/epoch1.mp4" standIn />
+        <Clip title="Final" src="/learning/final.mp4" standIn />
       </div>
     </div>
   );

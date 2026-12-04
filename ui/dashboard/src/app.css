@@ -342,6 +342,7 @@ button:focus-visible { outline: 2px solid #8eb4d4; outline-offset: -2px; }
 .learn-bar .file { margin-top: 0; }
 .file input { display: none; }
 .note { color: var(--warn); font-size: 13px; margin: 0; }
+.sample { margin: 0; padding: 10px 12px; border: 1px solid var(--warn); color: var(--warn); font-size: 14px; }
 
 @media (max-width: 980px) {
   .battle { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 16px auto; }

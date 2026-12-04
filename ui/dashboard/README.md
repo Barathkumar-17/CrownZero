@@ -34,6 +34,6 @@ Open http://127.0.0.1:5173.
 
 ## Proof of Learning
 
-Curves load from `public/learning/metrics.json`. Each run needs `name`, `loss`, `reward`, and `win_rate` arrays. Open local metrics reads another JSON file from disk.
+Curves load from `public/learning/metrics.json`. Each run needs `name`, `loss`, `reward`, and `win_rate` arrays. Open local metrics reads another JSON file from disk. The bundled file is made-up sample data: `"sample": true` in it puts a notice on the page. Replace the file with a real export, without that key, once a model has been trained.
 
-Clips play from `public/learning/epoch1.mp4` and `public/learning/final.mp4`. Open local clip replaces either side with a file on disk. The bundled clips are stand-ins until real recordings exist.
+Clips play from `public/learning/epoch1.mp4` and `public/learning/final.mp4`. Open local clip replaces either side with a file on disk. The bundled clips are stand-ins until real recordings exist, and are labelled so. Remove `standIn` in `src/Learning.jsx` when you replace them.
