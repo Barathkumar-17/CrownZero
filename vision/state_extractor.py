@@ -55,13 +55,18 @@ def gold(im, box):
 
 
 def bar_fill(im, box, ally):
-    """Filled fraction of an HP bar (white = hit flash)."""
+    """Filled fraction of an HP bar (white = hit flash). A real fill is one unbroken run, so colour or white after a
+    gap is a spell flash over the empty track -> None (unreadable). White touching the end of the fill is kept: it
+    looks the same as a real hit flash on part of the fill (cards recording, frame 82)."""
     c = crop(im, box).astype(int).mean(0)
     r, g, b = c.T
-    on = (b > r + 60) & (b > 170) if ally else (r > g + 90) & (r > 170)
-    on |= c.min(1) > 215
+    col = (b > r + 60) & (b > 170) if ally else (r > g + 90) & (r > 170)
+    on = col | (c.min(1) > 215)
     if on.any():
-        return (np.flatnonzero(on).max() + 1) / len(on)
+        i = np.flatnonzero(on)
+        if np.diff(i).max(initial=1) > 2:
+            return None
+        return (i[-1] + 1) / len(on)
     empty = np.abs(c - (65, 80, 113)).max(1) < 30  # bare ally track; enemy/king tracks fall through to None
     return 0.01 if empty.mean() > 0.8 else None    # alive, but the sliver is under one pixel
 
@@ -121,15 +126,15 @@ class Extractor:
         c = {k: [v[0] + dx, v[1] + dy, v[2] + dx, v[3] + dy] if v and k != "tiles" else v for k, v in CAL["towers"][t].items()}
         if "idle_crown" in c and gold(im, c["idle_crown"]):
             self.hp[t], self.gone[t] = 1.0, 0  # king HP bar is hidden until the king is activated
-        elif c["bar"] and gold(im, c["crown"]):
+        elif self.hp[t] and c["bar"] and gold(im, c["crown"]):  # a destroyed tower never comes back: its label is a misread
             fill, self.gone[t] = bar_fill(im, c["bar"], t.startswith("ally")), 0
             if fill is None:  # label visible but bar unreadable (effect over it) -> keep last value
                 unc.append(field)
             else:
                 self.hp[t] = fill
-        else:  # label missing: destroyed, or briefly covered by an effect
+        else:  # label missing: destroyed, or briefly covered by an effect (a fallen king ends the match: always covered)
             self.gone[t] += 1
-            if c["bar"] and self.gone[t] >= 3:
+            if "king" not in t and self.gone[t] >= 3:
                 self.hp[t] = 0.0
             else:
                 unc.append(field)

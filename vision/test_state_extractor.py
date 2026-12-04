@@ -6,9 +6,10 @@ from pathlib import Path
 import cv2, numpy as np, pytest
 sys.path.insert(0, str(Path(__file__).parent))
 import adb_executor
+import state_extractor
 from adb_executor import from_message, refusal, taps
 from contracts.validators import SCHEMA, ContractError
-from state_extractor import LOCKED, Extractor, contract_errors, load, message, replay
+from state_extractor import CAL, LOCKED, Extractor, bar_fill, contract_errors, load, message, replay
 
 HERE = Path(__file__).parent
 STORE = HERE.parent / "data/dataset_store"
@@ -50,6 +51,18 @@ def test_fixtures():
         check_cards_frame(i, s)
 
 
+def test_greyed_cards_read_the_same():
+    im = load(FIX[0])  # all five cards in colour at 8 elixir: grey them out and lay a half-height recharge wipe over the lower part
+    H, W = im.shape[:2]
+    for b in adb_executor.CAL["hand_slots"] + [adb_executor.CAL["next_card"]]:
+        x0, y0, x1, y1 = int(b[0] * W), int((b[1] - .02) * H), int(b[2] * W), int(b[3] * H)
+        c = im[y0:y1, x0:x1].astype(np.float32) @ np.float32([.299, .587, .114])
+        c = (c - c.mean()) * .55 + c.mean()
+        c[len(c) // 2:] = .65 * c[len(c) // 2:] + .35 * 255
+        im[y0:y1, x0:x1] = np.clip(c, 0, 255)[..., None].astype(np.uint8)
+    assert Extractor()(im)["cards"] == hands[0]
+
+
 def test_out_of_deck_cards_are_uncertain_and_unplayable():
     s = states()[51]  # knight, tesla, mini_pekka, valkyrie, next the_log; 2 elixir
     assert s["glob"][4:8].tolist() == [0, -1, -1, 4] and np.allclose(s["glob"][8:12], [.3, 0, 0, .4]) and s["glob"][12] == -1
@@ -82,6 +95,21 @@ def test_same_card_read_by_two_different_templates_is_unreadable():
     ex.card = lambda *a, **k: next(picks)
     s = ex(im)
     assert s["cards"][:4] == [None, "archers", None, "fireball"] and not contract_errors([message(s, 0)])
+
+
+def test_spell_flash_past_the_fill_is_not_hp():
+    """A white or ice-blue spell flash over the empty track must not extend a damaged bar: same reading, or None."""
+    for name, t, hp in (("units_0046", "ally_left", .443), ("cards_0106", "ally_king", .355)):  # blue fill; white hit flash
+        im, box = load(HERE / f"fixtures/{name}.png"), CAL["towers"][t]["bar"]
+        H, W = im.shape[:2]
+        assert abs(bar_fill(im, box, True) - hp) < .035  # the genuine hit flash (whole fill white) still reads
+        x0, x1, y0, y1 = int(box[0] * W), int(box[2] * W), int(box[1] * H) - 3, int(box[3] * H) + 3
+        for col, spans in (((255, 255, 255), ((.6, .9), (.8, 1))), ((180, 220, 255), ((.6, .9), (.8, 1)))):  # flash apart from the fill
+            for a, b in spans:
+                fl = im.copy()
+                fl[y0:y1, x0 + int(a * (x1 - x0)):x0 + int(b * (x1 - x0))] = col
+                v = bar_fill(fl, box, True)
+                assert v is None or abs(v - hp) < .035, (name, col, a, b, v)
 
 
 def test_overtime():
@@ -144,6 +172,36 @@ def test_unreadable_frames(tmp_path):
     check([0, 3])
     frame(1).write_bytes(good)  # a repaired frame comes back, in order
     check([0, 1, 3])
+
+
+def tower_hp(monkeypatch, t, frames):
+    """Feed one tower a sequence of (visible label: 'crown' / 'idle_crown' / None, bar reading) -> [(hp, flagged)]."""
+    ex, box, out = Extractor(), state_extractor.CAL["towers"][t], []
+    ex.off = (0, 0)
+    for label, fill in frames:
+        monkeypatch.setattr(state_extractor, "gold", lambda im, b: label is not None and b == box[label])
+        monkeypatch.setattr(state_extractor, "bar_fill", lambda im, b, ally: fill)
+        unc = []
+        out.append((ex.tower(None, t, unc, "f"), unc == ["f"]))
+    return out
+
+
+def test_covered_tower_label_keeps_the_last_value(monkeypatch):
+    seen = tower_hp(monkeypatch, "ally_right", [("crown", .7), (None, 0), (None, 0), ("crown", None), ("crown", .65)])
+    assert seen == [(.7, False), (.7, True), (.7, True), (.7, True), (.65, False)]
+
+
+def test_king_is_never_read_as_destroyed(monkeypatch):
+    # a fallen king ends the match, so a king label missing for many frames is covered, not gone
+    for t in ("ally_king", "enemy_king"):
+        seen = tower_hp(monkeypatch, t, [("idle_crown", 0)] + [(None, 0)] * 5)
+        assert seen == [(1, False)] + [(1, True)] * 5, (t, seen)
+    assert tower_hp(monkeypatch, "ally_king", [("crown", .6)] + [(None, 0)] * 4)[-1] == (.6, True)
+
+
+def test_destroyed_tower_stays_destroyed(monkeypatch):
+    seen = tower_hp(monkeypatch, "enemy_left", [("crown", .3)] + [(None, 0)] * 3 + [("crown", .4), ("crown", None), (None, 0)])
+    assert [hp for hp, _ in seen] == [.3, .3, .3, 0, 0, 0, 0] and not any(f for _, f in seen[3:])
 
 
 def test_executor_taps():
@@ -243,3 +301,21 @@ def test_cards_recording():
 def test_second_known_elixir():
     s = Extractor()(load(STEP10))
     assert s["time_left"] == 171 and abs(s["glob"][0] - .9) < 1e-6
+
+
+def test_partial_hit_flash_keeps_tower_hp_current():
+    """A tower under fire: HP drops and the right part of the fill flashes white, inside the bar only. That is a real
+    reading, not a spell flash: dropping it leaves the previous HP for a frame (the shift test_cards_recording saw at
+    frame 82 of the cards recording, which is not in git)."""
+    im, box = load(HERE / "fixtures/units_0046.png"), CAL["towers"]["ally_left"]["bar"]  # ally_left at hp .443
+    H, W = im.shape[:2]
+    x0, x1, y0, y1 = int(box[0] * W), int(box[2] * W), int(box[1] * H), int(box[3] * H) + 1
+    end, new = x0 + int(.443 * (x1 - x0)) + 2, x0 + int(.38 * (x1 - x0))
+    hit = im.copy()
+    hit[y0:y1, new:end] = (65, 80, 113)  # HP falls to .38: that part of the bar is empty track now
+    hit[y0:y1, new - int(.4 * (new - x0)):new] = 255  # and the right 40% of what is left flashes white
+    ex, unc = Extractor(), []
+    ex.off = (0, 0)  # this frame has no readable timer, so drive the tower bookkeeping directly
+    assert abs(ex.tower(im, "ally_left", unc, "global_13") - .443) < .035
+    hp = ex.tower(hit, "ally_left", unc, "global_13")
+    assert abs(hp - .38) < .035 and not unc, (hp, unc)

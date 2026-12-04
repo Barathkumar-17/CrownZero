@@ -1,8 +1,8 @@
-# clash-royale-dl-model
+# CrownZero
+
+**Team Olympus** · Clash of Commits (MLH) · PS-AI-02
 
 A compact deep learning agent, built from blank weights, that plays Clash Royale on a real Android phone in real time.
-
-Built for **Clash of Commits**, problem statement **PS-AI-02**.
 
 | | |
 |---|---|
@@ -71,11 +71,11 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 
 - **Done:** the full loop (phone capture, state extraction, policy server, tap executor, dashboard, watchdogs), the simulator environment, the scripted opponents, the data labelling and the model.
 - **In progress:** training the policy, and reading troop types from the phone. The live state does not yet carry troop positions, so the troop channels of the grid are empty on the phone. The simulator fills them.
-- The dashboard's *Proof of Learning* panel shows the real curves from the league training run below (`"is_real_run": true`).
+- The dashboard's *Proof of Learning* panel shows real logged curves from the league stack's fast run below. That run is a quick test of the pipeline, not a trained model: each ablation logged 256 steps (the configs set `total_steps: 500000`), over 1 to 5 evaluation episodes.
 
 ## League training pipeline (Slices 0 to 6)
 
-A second, self-contained training stack trains `ClashRoyaleNet` (ResNet CNN + residual GRU + FiLM card-conditioned zone head, 888,521 parameters) with behavioural cloning and then curriculum PPO with league self-play. It lives next to the live loop under its own module names, so the two stacks do not clash:
+A second, self-contained training stack trains `ClashRoyaleNet` (ResNet CNN + residual GRU + FiLM card-conditioned zone head, 888,521 parameters) with behavioural cloning and then curriculum PPO with league self-play. It lives next to the live loop under its own module names, so the two stacks do not clash. It uses its own copy of the schema, v1.0.0 (`stable_release/v4-frozen/state_schema.json`); the live loop uses `contracts/state_schema.json` v1.1.0.
 
 | Module | Contents |
 |---|---|
@@ -88,7 +88,7 @@ A second, self-contained training stack trains `ClashRoyaleNet` (ResNet CNN + re
 | `contracts/frame_validators.py` | The `Validators` class this stack checks messages with |
 | `data/augment.py` | 2× left-right mirror augmentation and `class_weights.json` |
 | `scripts/` | `run_all_ablations.py`, `freeze_release.py`, `stress_test_10_matches.py` |
-| `stable_release/v4-frozen/` | Frozen checkpoint with its config, schema and SHA-256 manifest |
+| `stable_release/v4-frozen/` | Checkpoint from the fast run, with its config, schema and SHA-256 manifest. A quick test run (256 logged steps per ablation), not a trained policy |
 
 ```bash
 python scripts/run_all_ablations.py --fast --force-freeze     # ~2 min CPU: baselines, BC, 4 ablations, dashboard export, freeze, audit
@@ -165,7 +165,7 @@ Record a match for training (states, frames and finger taps):
 - No gameplay rules in the agent. The only hand-written logic is the legality mask in `ml/masks.py`.
 - On the phone the agent plays only Training Camp. It never enters ranked, never spends gems or gold and never changes the deck.
 
-## Team
+## Team Olympus
 
 | | Focus |
 |---|---|
