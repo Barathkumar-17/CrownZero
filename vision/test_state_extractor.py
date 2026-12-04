@@ -319,3 +319,11 @@ def test_partial_hit_flash_keeps_tower_hp_current():
     assert abs(ex.tower(im, "ally_left", unc, "global_13") - .443) < .035
     hp = ex.tower(hit, "ally_left", unc, "global_13")
     assert abs(hp - .38) < .035 and not unc, (hp, unc)
+
+
+def test_named_units_fill_their_troop_channel():
+    f = STORE / "phone_live_sample_002/frames/0090.png"  # bowler, rascals: named enemy units
+    if not f.exists():
+        pytest.skip(f"recording not on this machine: {f}")
+    s = Extractor()(load(f))
+    assert s["spatial"][6:12].sum() > 0 and s["spatial"][:12].max() <= 1 and not contract_errors([message(s, 0)])
