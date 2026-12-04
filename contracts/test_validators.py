@@ -161,7 +161,8 @@ def test_non_numeric_dtypes_rejected():
         (4, 8, "hand_card_ids"),
         (4, 1.5, "integers"),
         (8, 0.9, "cost_norm"),
-        (12, -1, "next_card_id"),
+        (12, -2, "next_card_id"),
+        (12, 8, "next_card_id"),
         (15, -0.1, "tower_hp"),
     ],
 )
@@ -309,6 +310,37 @@ def test_mock_elapsed_since_last_play_is_seconds_over_10():
     assert np.allclose(vals, [0.0, 0.05, 0.1, 0.15] * 2)
 
 
+def test_next_card_may_be_unknown():
+    g = valid_gvec()
+    g[12] = -1
+    v.validate_global_vector(g)
+
+
+def test_tile_mask_mapping_from_placement_channel():
+    p = np.zeros((16, 12), dtype=np.float32)
+    p[8:] = 1
+    p[9, 3] = 0  # one cell of tactical row 4 blocked -> tile [4, 3] illegal
+    p[14:, 5:7] = 0  # king tower cells -> tiles [7, 5], [7, 6] illegal
+    t = v.tile_mask_from_placement(p)
+    assert t.shape == (8, 12) and t.dtype == np.uint8
+    assert not t[:4].any()
+    assert t[4, 3] == 0 and t[7, 5] == 0 and t[7, 6] == 0
+    assert t.sum() == 4 * 12 - 3
+
+
+def test_state_message_rejects_inconsistent_tile_mask(msg):
+    t = v.decode_array_b64(msg["legal_tile_mask_b64"], (8, 12), "uint8", "t").copy()
+    t[6, 6] = 0
+    msg["legal_tile_mask_b64"] = v.encode_array_b64(t, "uint8")
+    with pytest.raises(ContractError, match="inconsistent with valid_troop_placement_mask"):
+        v.validate_state_message(msg)
+
+
+def test_schema_note_keys_are_not_message_fields():
+    assert "_action_zone_xy" not in v.ACTION_MESSAGE_KEYS
+    assert "action_zone_xy" in v.ACTION_MESSAGE_KEYS
+
+
 # --- message contract ---------------------------------------------------------
 
 def test_state_message_roundtrip(msg):
@@ -369,7 +401,8 @@ def test_invalid_json_rejected():
 
 
 def test_action_message_valid_and_invalid():
-    good = copy.deepcopy(v.SCHEMA["runtime_message_contract"]["policy_to_executor_and_ui"])
+    example = v.SCHEMA["runtime_message_contract"]["policy_to_executor_and_ui"]
+    good = {k: copy.deepcopy(x) for k, x in example.items() if not k.startswith("_")}
     good["heatmap_8x12"] = np.full((8, 12), 1 / 96).tolist()
     v.validate_action_message(good)
     for key, val in [

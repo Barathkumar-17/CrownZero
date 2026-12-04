@@ -66,7 +66,7 @@
         "3: overtime_flag (0.0 or 1.0)",
         "4..7: hand_card_ids_slot_0_to_3 (int index 0..7, or -1 for an empty slot)",
         "8..11: hand_card_costs_norm (cost / 10.0, 0.0 for an empty slot)",
-        "12: next_card_id (int index 0..7)",
+        "12: next_card_id (int index 0..7, or -1 when unreadable or not in the deck)",
         "13: ally_left_tower_hp_norm",
         "14: ally_right_tower_hp_norm",
         "15: ally_king_tower_hp_norm",
@@ -86,7 +86,8 @@
       "row_range": [0, 7],
       "col_range": [0, 11],
       "troop_rows": [4, 7],
-      "spell_rows": [0, 7]
+      "spell_rows": [0, 7],
+      "spatial_mapping": "tactical row r covers spatial rows 2r and 2r+1 (whole arena, 8x12 -> 16x12, columns 1:1); a tactical tile is legal only if both spatial cells are legal"
     },
     "head_1_card_choice": {
       "choices": 5,
@@ -119,6 +120,7 @@
       "timestamp_ms": 0,
       "action_card_slot": 0,
       "action_zone_xy": [0, 0],
+      "_action_zone_xy": "holds [row, col], not [x, y]",
       "heatmap_8x12": [[0.0]],
       "top3_plays": [
         { "card": "valkyrie", "zone": [4, 5], "prob": 0.72 }

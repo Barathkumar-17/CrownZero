@@ -42,8 +42,9 @@ CARD_NAMES = {c["name"] for c in DECK}
 SPELL_IDS = frozenset(c["id"] for c in DECK if c["is_spell"])
 VALID_SOURCES = frozenset({"usb_phone", "local_sim"})
 
-STATE_MESSAGE_KEYS = frozenset(SCHEMA["runtime_message_contract"]["vision_to_policy"])
-ACTION_MESSAGE_KEYS = frozenset(SCHEMA["runtime_message_contract"]["policy_to_executor_and_ui"])
+# Keys starting with "_" in the schema examples are notes, not message fields.
+STATE_MESSAGE_KEYS = frozenset(k for k in SCHEMA["runtime_message_contract"]["vision_to_policy"] if not k.startswith("_"))
+ACTION_MESSAGE_KEYS = frozenset(k for k in SCHEMA["runtime_message_contract"]["policy_to_executor_and_ui"] if not k.startswith("_"))
 
 # Global vector field layout (see observation_spec.global_vector.fields).
 G_ELIXIR, G_TIME, G_DOUBLE, G_OVERTIME = 0, 1, 2, 3
@@ -166,7 +167,7 @@ def validate_global_vector(x: Any) -> np.ndarray:
 
     nxt = arr[G_NEXT_CARD : G_NEXT_CARD + 1]
     _check_integral(nxt, "global_vector[next_card_id]")
-    _check_range(nxt, 0, NUM_CARDS - 1, "global_vector[next_card_id]")
+    _check_range(nxt, -1, NUM_CARDS - 1, "global_vector[next_card_id]")  # -1 = unreadable / off-deck
 
     _check_range(arr[G_KING_HP], 0.0, 1.0, "global_vector[tower_hp]")
     return arr
@@ -203,6 +204,20 @@ def expected_card_mask(global_vector: np.ndarray) -> np.ndarray:
     costs = global_vector[G_HAND_COSTS]
     playable = (ids >= 0) & (costs <= elixir + _ATOL)
     return np.concatenate([[1], playable.astype(np.uint8)]).astype(np.uint8)
+
+
+def tile_mask_from_placement(placement: np.ndarray) -> np.ndarray:
+    """8x12 legal tiles from the 16x12 placement channel: tactical row r = spatial rows 2r, 2r+1;
+    a tile is legal only if both cells are legal."""
+    p = np.asarray(placement).reshape(TILE_MASK_SHAPE[0], _GRID_ROWS_PER_ZONE, TILE_MASK_SHAPE[1])
+    return p.min(axis=1).astype(np.uint8)
+
+
+def check_tile_mask_consistency(tile_mask: np.ndarray, spatial_grid: np.ndarray) -> None:
+    expected = tile_mask_from_placement(spatial_grid[VALID_PLACEMENT_CHANNEL])
+    if not np.array_equal(tile_mask, expected):
+        bad = np.argwhere(tile_mask != expected)[:3].tolist()
+        raise ContractError(f"legal_tile_mask inconsistent with valid_troop_placement_mask at [row, col] {bad}")
 
 
 def check_card_mask_consistency(card_mask: np.ndarray, global_vector: np.ndarray) -> None:
@@ -290,6 +305,7 @@ def validate_state_message(msg: Any) -> StateFrame:
         decode_array_b64(msg["legal_tile_mask_b64"], TILE_MASK_SHAPE, "uint8", "legal_tile_mask_b64")
     )
     check_card_mask_consistency(card_mask, gvec)
+    check_tile_mask_consistency(tile_mask, grid)
     return StateFrame(ts, msg["source"], grid, gvec, card_mask, tile_mask)
 
 
