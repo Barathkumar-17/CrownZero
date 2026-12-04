@@ -158,3 +158,89 @@ def test_real_phone_states():
     # frame 53 (vision/test_state_extractor.py ground truth), so the decision state is 52.
     assert plays == [(52, 1, 0)]
     assert all(l.action_zone_xy is None for l in res.labels)  # no tap log was recorded
+
+
+# --- accuracy mode (synthetic only: no real recorded match with a tap log exists yet) ---
+def recording(n_plays, undetectable=(), period=1500):
+    """n_plays knight plays, one every ``period`` ms, each with an arena tap 250 ms after the decision state.
+
+    Play k is undetectable (hand changes, elixir does not drop, no refill) when k is in ``undetectable``.
+    Each cycle is decision state, played state, back to the full hand (a wait), so no elixir drop leaks
+    into a neighbouring play's 1.0 s window.
+    """
+    frames, taps = [], []
+    for k in range(n_plays):
+        t = k * period
+        frames += [frame(t, [0, 1, 2, 3], 6), frame(t + 500, [-1, 1, 2, 3], 6 if k in undetectable else 3),
+                   frame(t + 1000, [0, 1, 2, 3], 6)]
+        taps.append(tap_at(t + 250, 6, 5))
+    return frames, taps
+
+
+def test_accuracy_all_marks_matched():
+    frames, taps = recording(20)
+    rep = inf.accuracy_report(frames, taps, ARENA)
+    assert (rep["marks"], rep["matched"], rep["match_rate"], rep["meets_target"]) == (20, 20, 1.0, True)
+    assert rep["unmatched_plays"] == []
+    first = rep["rows"][0]
+    assert first["tap_zone"] == [6, 5] and first["dt_ms"] == 250
+    assert first["play"] == {"index": 0, "timestamp_ms": 0, "action_card_slot": 1, "card_id": 0, "action_zone_xy": [6, 5]}
+
+
+def test_accuracy_rate_with_undetectable_plays():
+    frames, taps = recording(24, undetectable={3, 8, 15, 21})  # 21 is past the first 20 marks
+    rep = inf.accuracy_report(frames, taps, ARENA)
+    assert (rep["marks"], rep["matched"], rep["match_rate"]) == (20, 17, 0.85) and rep["meets_target"]
+    assert [n for n, r in enumerate(rep["rows"]) if r["play"] is None] == [3, 8, 15]
+    frames, taps = recording(24, undetectable={0, 3, 8, 15})
+    rep = inf.accuracy_report(frames, taps, ARENA)
+    assert rep["match_rate"] == 0.8 and not rep["meets_target"]
+
+
+def test_accuracy_ignores_hand_card_taps():
+    arena = (0.0, 0.0, 1.0, 0.8)
+    frames, _ = recording(5)
+    taps = [t for k in range(5) for t in (inf.Tap(k * 1500 + 100, 0.3, 0.9), inf.Tap(k * 1500 + 250, 0.55, 0.75))]
+    assert inf.tap_to_zone(taps[0], arena) is None
+    rep = inf.accuracy_report(frames, taps, arena)
+    assert (rep["marks"], rep["matched"]) == (5, 5)
+    assert all(r["tap_timestamp_ms"] % 1500 == 250 and r["tap_zone"] == [7, 6] for r in rep["rows"])
+
+
+def test_accuracy_scores_only_the_first_n_marks():
+    frames, taps = recording(25)
+    rep = inf.accuracy_report(frames, list(reversed(taps)), ARENA)  # marks are taken in time order
+    assert rep["marks"] == 20 and [r["tap_timestamp_ms"] for r in rep["rows"]] == [k * 1500 + 250 for k in range(20)]
+    assert rep["unmatched_plays"] == []  # plays after the last scored mark are not false positives
+    assert inf.accuracy_report(frames, taps, ARENA, first_n=5)["marks"] == 5
+
+
+def test_accuracy_each_play_matches_at_most_one_mark():
+    frames, _ = recording(2)
+    taps = [tap_at(100, 6, 5), tap_at(300, 6, 5)]  # two marks near play 0; play 1 has no mark
+    rep = inf.accuracy_report(frames, taps, ARENA)
+    assert (rep["marks"], rep["matched"], rep["match_rate"]) == (2, 1, 0.5)
+    assert rep["rows"][0]["dt_ms"] == 100 and rep["rows"][1]["play"] is None  # nearest pair first
+    assert [p["timestamp_ms"] for p in rep["unmatched_plays"]] == []  # play 1 at 1500 > last mark + 1.0 s
+    frames, _ = recording(3)
+    rep = inf.accuracy_report(frames, [tap_at(250, 6, 5), tap_at(3250, 6, 5)], ARENA)  # no mark for play 1
+    assert rep["matched"] == 2 and [p["timestamp_ms"] for p in rep["unmatched_plays"]] == [1500]
+
+
+def test_cli_accuracy(tmp_path, capsys):
+    frames, _ = recording(3, undetectable={1})
+    states = tmp_path / "s.jsonl"
+    states.write_text("".join(json.dumps(v.encode_state_message(f)) + "\n" for f in frames))
+    x0, y0, x1, y1 = inf.load_arena()  # the CLI maps taps through vision/calibration.json
+    taps = tmp_path / "t.jsonl"
+    taps.write_text("".join(json.dumps({"timestamp_ms": k * 1500 + 250, "x": x0 + (x1 - x0) * 5.5 / 12,
+                                        "y": y0 + (y1 - y0) * 6.5 / 8}) + "\n" for k in range(3)))
+    inf.main([str(states), "--taps", str(taps), "--accuracy"])
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 4
+    assert lines[0].startswith("mark  1 t=250ms zone=[6, 5] -> play #0 t=0ms slot=1 card=0")
+    assert lines[1].endswith("no play within 1.0 s")
+    assert lines[3].startswith("match rate 2/3 = 66.7% (too few marks for the 85% target on 20 marks)")
+    with pytest.raises(SystemExit):
+        inf.main([str(states), "--accuracy"])
+    assert "--accuracy needs --taps" in capsys.readouterr().err
