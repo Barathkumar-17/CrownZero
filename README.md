@@ -6,8 +6,8 @@ A compact deep learning agent, built from blank weights, that plays Clash Royale
 
 | | |
 |---|---|
-| Model | SpatialPolicyNet: CNN + GRU, **3,822,567 parameters** (cap: 10M) |
-| Inference | Laptop CPU, TorchScript, 2 decisions per second |
+| Model | `ClashRoyaleNet` v2 (**1,742,593 parameters**, cap: 10,000,000) and `SpatialPolicyNet` (3,822,567 parameters) |
+| Inference | Laptop CPU, 2 decisions per second (`ClashRoyaleNet` v2 verified at **7.95 ms** CPU p95 across 500 passes) |
 | Pretrained gameplay weights | None. Weights start random. |
 | External AI APIs | None, at training or inference time |
 | Hand-coded strategy | None. Only legality masking (elixir and placement rules). |
@@ -46,6 +46,7 @@ Every message between processes follows `contracts/state_schema.json` (v1.1.0) a
 
 ## Training
 
+- **Teammate recording pipeline.** See [docs/FRIEND_TRAINING_GUIDE.md](docs/FRIEND_TRAINING_GUIDE.md) for the copy-pasteable guide to training `ClashRoyaleNet` v2 from `.mp4`, `.mkv`, or `.mov` screen recordings using `scripts/train_from_recordings.py`.
 - **Imitation learning.** Matches we recorded in Training Camp become `(state, action)` labels. The card comes from the hand and elixir changes (`data/state_action_inferrer.py`). The zone comes from the finger-tap log recorded with each match (`vision/tap_logger.py`).
 - **Reinforcement learning.** `sim/env_wrapper.py` wraps the open-source [RoyaleSim](https://pypi.org/project/royalesim/) engine as a Gymnasium environment, with the same state and action as the phone. The opponents are scripted bots: random, passive, bridge spam and heavy beatdown, in `sim/scripted_opponents.py`. Scripted bots are used only as opponents and never inside the agent. Domain randomisation adds troop dropout, tile jitter and tap delay, so the policy does not overfit to the simulator.
 
@@ -75,28 +76,29 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 
 ## League training pipeline (Slices 0 to 6)
 
-A second, self-contained training stack trains `ClashRoyaleNet` (ResNet CNN + residual GRU + FiLM card-conditioned zone head, 888,521 parameters) with behavioural cloning and then curriculum PPO with league self-play. It lives next to the live loop under its own module names, so the two stacks do not clash. It uses its own copy of the schema, v1.0.0 (`stable_release/v4-frozen/state_schema.json`); the live loop uses `contracts/state_schema.json` v1.1.0.
+A second, self-contained training stack trains `ClashRoyaleNet` v2 (ResNet CNN, residual GRU, and FiLM card-conditioned zone head, `1,742,593` parameters under the `10,000,000` cap, `7.95 ms` CPU p95 across 500 passes) with behavioural cloning and curriculum PPO with league self-play. Both the training stack and the live loop share `contracts/state_schema.json` version `1.1.0` and `contracts/validators.py`, and `serve/policy_server.py` loads frozen `ClashRoyaleNet` checkpoints directly.
 
 | Module | Contents |
 |---|---|
-| `ml/league_model.py` | `ClashRoyaleNet` and its three ablation variants (`sparse_mlp`, `spatial_cnn`, `final`) |
-| `ml/train_bc.py`, `ml/train_ppo_league.py`, `ml/finetune_live.py` | BC warm-start, 3-stage curriculum PPO + league, sim-to-real calibration |
-| `ml/configs/` | BC, reward sweep and the four tracked ablation configs |
+| `ml/league_model.py` | `ClashRoyaleNet` v2 and its three ablation variants (`sparse_mlp`, `spatial_cnn`, `final`) |
+| `ml/train_bc.py`, `ml/train_ppo_league.py`, `ml/finetune_live.py` | BC warm-start, 3-stage curriculum PPO and league self-play, sim-to-real calibration |
+| `ml/configs/` | BC, reward sweep, `frontier_full_8h.yaml`, and the four tracked ablation configs |
 | `sim/league_env.py` | `ClashRoyaleEnv` / `VectorizedClashEnv`, a pure-Python 2 Hz simulator |
 | `sim/league_opponents.py`, `sim/league_domain_rand.py` | Its scripted opponents and domain randomisation |
-| `serve/league_policy_server.py`, `serve/league_orchestrator.py`, `serve/league_watchdogs.py`, `serve/mock_publisher.py` | A serving loop for `ClashRoyaleNet` checkpoints |
-| `contracts/frame_validators.py` | The `Validators` class this stack checks messages with |
-| `data/augment.py` | 2× left-right mirror augmentation and `class_weights.json` |
-| `scripts/` | `run_all_ablations.py`, `freeze_release.py`, `stress_test_10_matches.py` |
-| `stable_release/v4-frozen/` | Checkpoint from the fast run, with its config, schema and SHA-256 manifest. A quick test run (256 logged steps per ablation), not a trained policy |
+| `serve/policy_server.py`, `serve/orchestrator.py`, `serve/watchdogs.py`, `serve/mock_publisher.py` | Unified serving loop for TorchScript and `ClashRoyaleNet` checkpoints |
+| `contracts/validators.py` | Message validation against `contracts/state_schema.json` v1.1.0 |
+| `data/augment.py` | 2x left-right mirror augmentation and `class_weights.json` |
+| `scripts/` | `train_from_recordings.py`, `run_all_ablations.py`, `freeze_release.py`, `stress_test_10_matches.py` |
+| `stable_release/v4-frozen/` | Frozen checkpoint with its config, `state_schema.json` v1.1.0, and SHA-256 manifest |
 
 ```bash
 python scripts/run_all_ablations.py --fast --force-freeze     # ~2 min CPU: baselines, BC, 4 ablations, dashboard export, freeze, audit
 python scripts/stress_test_10_matches.py --checkpoint stable_release/v4-frozen/model.pt --matches 10
-python -m serve.league_orchestrator --source local_sim --checkpoint stable_release/v4-frozen/model.pt
+python -m serve.policy_server --model stable_release/v4-frozen/model.pt
+python -m serve.orchestrator --source local_sim
 ```
 
-`audit/BENCHMARK_REPORT.md` and `audit/logs/` hold the results of the fast run. `STATUS.md` tracks each slice, and `docs/STAGE_PITCH_AND_QA.md` has the stage script.
+`audit/BENCHMARK_REPORT.md` and `audit/logs/` hold the results of the fast run. `STATUS.md` tracks each slice, `docs/STAGE_PITCH_AND_QA.md` has the stage script, and [docs/FRIEND_TRAINING_GUIDE.md](docs/FRIEND_TRAINING_GUIDE.md) covers end-to-end training from screen recordings with `scripts/train_from_recordings.py`.
 
 ## Quick start
 
