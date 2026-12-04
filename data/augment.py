@@ -7,6 +7,9 @@ and action contract in ``contracts/state_schema.json``:
   and enemy left/right princess tower HP (16 <-> 17).
 - Tactical action zone ``[row, col]`` on ``[8, 12]``: flips column ``c -> 11 - c``.
 - Legal tile mask ``[8, 12]`` and heatmaps ``[8, 12]``: flipped along last axis.
+- DATA_FORMAT.md training files (``spatial``, ``global_vec``, ``zone_label``,
+  flat ``zone_mask`` ``[96]``) get the same transforms; ``zone_label`` is left
+  as stored on wait frames (``card_label == 0``), where it is ignored.
 
 CLI examples:
     python -m data.augment --verify-flip-symmetry
@@ -49,10 +52,11 @@ ENEMY_KING_TOWER_IDX = 18
 _MEMMAP_THRESHOLD_BYTES = 64 * 1024 * 1024
 
 _SPATIAL_KEYS = frozenset({"spatial_grid", "stacked_spatial", "spatial", "obs_spatial"})
-_GLOBAL_KEYS = frozenset({"global_vector", "glob", "obs_global"})
+_GLOBAL_KEYS = frozenset({"global_vector", "global_vec", "glob", "obs_global"})
 _TILE_MASK_KEYS = frozenset({"legal_tile_mask", "tile_mask", "heatmap_8x12"})
+_FLAT_ZONE_MASK_KEYS = frozenset({"zone_mask"})
 _ZONE_XY_KEYS = frozenset({"action_zone_xy", "zone_xy"})
-_ZONE_INDEX_OR_XY_KEYS = frozenset({"action_zone_idx", "action_zone", "zone_action", "zone_target"})
+_ZONE_INDEX_OR_XY_KEYS = frozenset({"action_zone_idx", "action_zone", "zone_action", "zone_target", "zone_label"})
 _CARD_ACTION_KEYS = ("action_card_slot", "card_action", "card_target", "slot")
 
 
@@ -125,6 +129,15 @@ def mirror_tile_mask_lr(tile_mask: np.ndarray) -> np.ndarray:
     raise ValueError(f"expected 2D or 3D tile_mask, got ndim={arr.ndim}")
 
 
+def mirror_flat_zone_mask_lr(zone_mask: np.ndarray) -> np.ndarray:
+    """Flip a flat ``[96]`` or ``[N, 96]`` zone mask (index ``row * 12 + col``) horizontally."""
+    arr = np.asarray(zone_mask)
+    if arr.ndim not in (1, 2) or arr.shape[-1] != TACTICAL_ROWS * TACTICAL_COLS:
+        raise ValueError(f"flat zone_mask must have shape ([N,] {TACTICAL_ROWS * TACTICAL_COLS}), got {arr.shape}")
+    grid = arr.reshape(*arr.shape[:-1], TACTICAL_ROWS, TACTICAL_COLS)
+    return np.ascontiguousarray(grid[..., ::-1]).reshape(arr.shape)
+
+
 def mirror_zone_xy_lr(zone_xy: Any) -> np.ndarray | list[int]:
     """Flip tactical column ``c -> 11 - c`` on ``[row, col]`` or ``[N, 2]``."""
     is_list = isinstance(zone_xy, (list, tuple))
@@ -167,6 +180,16 @@ def mirror_zone_index_lr(zone_idx: int | np.ndarray) -> int | np.ndarray:
     return (rows * TACTICAL_COLS + ((TACTICAL_COLS - 1) - cols)).astype(arr.dtype, copy=False)
 
 
+def mirror_zone_label_lr(zone_label: int | np.ndarray, card_label: int | np.ndarray) -> int | np.ndarray:
+    """Mirror DATA_FORMAT.md ``zone_label`` on play frames; wait frames (``card_label == 0``) keep their stored value."""
+    if np.ndim(zone_label) == 0:
+        return mirror_zone_index_lr(zone_label) if int(card_label) != 0 else zone_label
+    out = np.array(zone_label, copy=True)
+    play = np.asarray(card_label) != 0
+    out[play] = mirror_zone_index_lr(out[play])
+    return out
+
+
 def mirror_sample_lr(
     sample_or_spatial: Mapping[str, Any] | StateFrame | np.ndarray,
     global_vector: np.ndarray | None = None,
@@ -206,6 +229,10 @@ def mirror_sample_lr(
                 out[key] = mirror_global_vector_lr(value)
             elif key in _TILE_MASK_KEYS:
                 out[key] = mirror_tile_mask_lr(value)
+            elif key in _FLAT_ZONE_MASK_KEYS:
+                out[key] = mirror_flat_zone_mask_lr(value)
+            elif key == "zone_label" and sample_or_spatial.get("card_label") is not None:
+                out[key] = mirror_zone_label_lr(value, sample_or_spatial["card_label"])
             elif key in _ZONE_XY_KEYS:
                 out[key] = mirror_zone_xy_lr(value)
             elif key in _ZONE_INDEX_OR_XY_KEYS:
@@ -396,14 +423,21 @@ def compute_wait_play_class_weights(
     }
 
 
-def _transform_chunk(key: str, chunk: np.ndarray) -> np.ndarray:
-    """Mirror a batch slice of a dataset array according to its canonical key."""
+def _transform_chunk(key: str, chunk: np.ndarray, card_label: np.ndarray | None = None) -> np.ndarray:
+    """Mirror a batch slice of a dataset array according to its canonical key.
+
+    ``card_label`` (same slice) keeps ``zone_label`` unchanged on wait frames.
+    """
+    if key == "zone_label" and card_label is not None:
+        return mirror_zone_label_lr(chunk, card_label)
     if key in _SPATIAL_KEYS:
         return mirror_spatial_grid_lr(chunk)
     if key in _GLOBAL_KEYS:
         return mirror_global_vector_lr(chunk)
     if key in _TILE_MASK_KEYS:
         return mirror_tile_mask_lr(chunk)
+    if key in _FLAT_ZONE_MASK_KEYS:
+        return mirror_flat_zone_mask_lr(chunk)
     if key in _ZONE_XY_KEYS:
         return mirror_zone_xy_lr(chunk)
     if key in _ZONE_INDEX_OR_XY_KEYS:
@@ -472,6 +506,7 @@ def augment_npz_dataset(
         with tempfile.TemporaryDirectory(prefix="clash_aug_") as tmpdir:
             tmp_root = Path(tmpdir)
             out_arrays: dict[str, np.ndarray] = {}
+            card_labels = npz["card_label"] if "card_label" in npz.files else None
 
             for key, (out_shape, dtype, is_per_sample) in shapes_dtypes.items():
                 src = npz[key]
@@ -493,7 +528,8 @@ def augment_npz_dataset(
                     end = min(n_samples, start + chunk_size)
                     chunk = src[start:end]
                     buf[start:end] = chunk
-                    buf[n_samples + start : n_samples + end] = _transform_chunk(key, chunk)
+                    labels = None if card_labels is None else card_labels[start:end]
+                    buf[n_samples + start : n_samples + end] = _transform_chunk(key, chunk, labels)
 
                 if isinstance(buf, np.memmap):
                     buf.flush()
