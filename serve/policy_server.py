@@ -4,6 +4,7 @@
 
 Model file: a TorchScript module, forward(spatial[1,56,16,12], global[1,20]) -> dict with
 card_logits [1,5], zone_logits [1,96] (or [1,5,96], one row per head-1 choice), win_logit [1], enemy_elixir [1] (0..10).
+A tuple in the order (card_logits, zone_logits, win_logit, enemy_elixir) works too.
 spatial is 4 frames on the channel axis, oldest first; a new match starts with its first frame repeated 4 times.
 Load only model files from our own training: a TorchScript file is a program, and weights_only does not apply to it.
 """
@@ -29,6 +30,7 @@ from contracts.validators import (
 REPO_ROOT = Path(__file__).resolve().parent.parent
 STATE_URL, HOST, PORT = "ws://127.0.0.1:8765", "127.0.0.1", 8766
 CARDS = {c["id"]: c for c in DECK}
+OUTPUTS = ("card_logits", "zone_logits", "win_logit", "enemy_elixir")
 MASKED = -1e9
 NEW_MATCH_GAP_MS = 5000
 ZONES = TILE_MASK_SHAPE[0] * TILE_MASK_SHAPE[1]
@@ -61,6 +63,10 @@ class Policy:
     def _forward(self, spatial: np.ndarray, glob: np.ndarray) -> dict[str, np.ndarray]:
         with torch.inference_mode():
             out = self.model(torch.from_numpy(spatial)[None], torch.from_numpy(glob)[None])
+        if isinstance(out, (tuple, list)):
+            if len(out) != len(OUTPUTS):
+                raise ValueError(f"model returned {len(out)} outputs, expected {len(OUTPUTS)}: {', '.join(OUTPUTS)}")
+            out = dict(zip(OUTPUTS, out))
         return {k: v.detach().double().numpy() for k, v in out.items()}
 
     def _push(self, f: StateFrame) -> None:

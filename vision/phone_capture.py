@@ -3,6 +3,7 @@ Decisions at 2 Hz; get() waits at most 150 ms for a new frame, then reuses the l
 import subprocess, threading, time
 
 W, H = 720, 1600  # decode size; all calibration is in screen fractions, so resolution is free
+SILENT_S = 5  # no picture for this long: restart the stream, the link may be dead without having closed
 
 
 class PhoneCapture:
@@ -10,7 +11,7 @@ class PhoneCapture:
         self.adb = ["adb"] + (["-s", serial] if serial else [])
         self._cond = threading.Condition()
         self._frame, self._ts, self._given = None, 0, 0
-        self._stop, self._procs = False, []
+        self._stop, self._procs, self._heard = False, [], time.monotonic()
         self.stale_reuses = 0
         threading.Thread(target=self._loop, daemon=True).start()
 
@@ -27,11 +28,12 @@ class PhoneCapture:
                                     "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
                                    stdin=rec.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             rec.stdout.close()
-            self._procs = [rec, dec]
+            self._procs, self._heard = [rec, dec], time.monotonic()
             while not self._stop:
                 buf = dec.stdout.read(n)
                 if len(buf) < n:
                     break
+                self._heard = time.monotonic()
                 im = np.frombuffer(buf, np.uint8).reshape(H, W, 3)
                 if im[::16, ::16].std() < 5:  # black / blank frame
                     continue
@@ -50,6 +52,9 @@ class PhoneCapture:
         """-> (frame RGB uint8 [H,W,3] or None, host receive time ms, is_stale)"""
         with self._cond:
             fresh = self._cond.wait_for(lambda: self._ts > self._given, timeout)
+            if time.monotonic() - self._heard > SILENT_S:  # a still screen also sends nothing; a restart does no harm there
+                self._heard = time.monotonic()
+                self._kill()  # ends the blocked read in _loop, which starts a new stream
             self.stale_reuses += not fresh
             self._given = self._ts
             return self._frame, self._ts, not fresh

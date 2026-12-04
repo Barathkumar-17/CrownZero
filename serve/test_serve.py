@@ -49,6 +49,29 @@ def frame(hand=(0, 2, 6, -1), elixir=1.0, tiles=None, **kw):
     return type(f)(**{**d, **kw})
 
 
+class AsTuple(torch.nn.Module):
+    def __init__(self, net, n: int = 4):
+        super().__init__()
+        self.net, self.n = net, n
+
+    def forward(self, spatial: torch.Tensor, glob: torch.Tensor):
+        o = self.net(spatial, glob)
+        # win_logit and enemy_elixir as [1,1], the shape ml/model.py returns
+        return (o["card_logits"], o["zone_logits"], o["win_logit"][None], o["enemy_elixir"][None])[:self.n]
+
+
+def test_tuple_and_dict_models_act_alike(tmp_path):
+    net, acts = StandIn((0, 1, 2, 3, 4), np.arange(96)[::-1].copy()), []
+    zeros = torch.zeros(1, 56, 16, 12), torch.zeros(1, 20)
+    for name, m in (("dict", torch.jit.script(net)), ("tuple", torch.jit.trace(AsTuple(net), zeros))):
+        m.save(str(tmp_path / name))
+        acts.append({**Policy(tmp_path / name).act(frame()), "inference_ms": 0})
+    assert acts[0] == acts[1] and acts[0]["action_card_slot"] == 3
+    torch.jit.trace(AsTuple(net, 3), zeros).save(str(tmp_path / "short"))
+    with pytest.raises(ValueError, match="3 outputs, expected 4"):
+        Policy(tmp_path / "short")
+
+
 def test_only_legal_plays(make_policy):
     p = make_policy()
     a = p.act(frame())  # slot 4 is empty, so the spell in slot 3 wins and may target the enemy corner
@@ -194,3 +217,51 @@ def test_phone_source_drops_stale_and_non_match_frames():
         assert phone.read() == {} and not phone.in_match
         ex, phone.ex = phone.ex, (lambda im: None)
     assert ex == "fresh"
+
+
+def test_new_match_starts_clean_without_a_long_menu():
+    phone = orch.PhoneSource.__new__(orch.PhoneSource)
+    made = []
+
+    def new():
+        made.append(1)
+        return lambda im: {"time_left": im, "reader": len(made)}
+    vars(phone).update(cap=SimpleNamespace(get=lambda timeout: (phone.im, 1, False)), misses=0, in_match=True, new_extractor=new,
+                       ex=new(), message=lambda s, ts: s)
+    seen = []
+    for phone.im in (170, 3, 119, 60, 178, 177):  # match, overtime (the timer restarts at 2:00 or less), next match
+        seen.append(phone.read()["reader"])
+    assert seen == [1, 1, 1, 1, 2, 2]
+
+
+def test_phone_plugged_in_late_is_picked_up(make_policy, monkeypatch):
+    monkeypatch.setattr(orch, "RETRY_S", .2, raising=False)
+    tries = []
+
+    def source(live):
+        tries.append(1)
+        if len(tries) < 3:
+            raise RuntimeError("no usable phone")
+        return FakeSource(live)
+    o, seen = serve_for(make_policy, {"usb_phone": source}, "usb_phone", 2)
+    assert len(tries) == 3 and o.plays and seen
+
+
+def test_capture_restarts_when_the_link_goes_silent(monkeypatch):
+    from vision import phone_capture as pc
+    monkeypatch.setattr(pc, "SILENT_S", .3, raising=False)
+    monkeypatch.setattr(pc, "W", 32)
+    monkeypatch.setattr(pc, "H", 32)
+    real, started = pc.subprocess.Popen, []
+
+    def popen(cmd, **kw):  # one picture, then nothing, and the pipe stays open
+        if cmd[0] == "adb":
+            started.append(1)
+            return real(["sleep", "30"], **kw)
+        return real(["sh", "-c", "head -c 3072 /dev/urandom; exec sleep 30"], **kw)
+    monkeypatch.setattr(pc.subprocess, "Popen", popen)
+    cap, end, fresh = pc.PhoneCapture(), time.time() + 5, 0
+    while fresh < 3 and time.time() < end:
+        fresh += not cap.get(.1)[2]
+    cap.close()
+    assert fresh == 3 and len(started) >= 3
