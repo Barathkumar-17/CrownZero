@@ -74,6 +74,33 @@ def test_same_card_in_two_slots_is_unreadable():
     assert not contract_errors([message(s, 0)])
 
 
+def test_same_card_read_by_two_different_templates_is_unreadable():
+    im, ex = load(HERE / "fixtures/locked_0020.png"), Extractor()
+    two = [i for i, n in enumerate(ex.names) if n == "knight"][:2]
+    assert len(two) == 2 and two[0] != two[1]
+    picks = iter([two[0], ex.names.index("archers"), two[1], ex.names.index("fireball"), None])
+    ex.card = lambda *a, **k: next(picks)
+    s = ex(im)
+    assert s["cards"][:4] == [None, "archers", None, "fireball"] and not contract_errors([message(s, 0)])
+
+
+def test_overtime():
+    im, ex = load(HERE / "fixtures/locked_0020.png"), Extractor()
+    def at(*times):
+        for t in times:
+            ex.timer = lambda _: t
+            s = ex(im)
+            assert not contract_errors([message(s, 0)])
+        return [round(float(v), 3) for v in s["glob"][1:4]]
+    assert at(170, 100) == [round(80 / 180, 3), 0, 0] and at(45) == [.75, 1, 0]
+    assert at(2, 119) == [1, 1, 1] and at(118, 30, 1) == [1, 1, 1]  # time never runs backwards
+    ex.last_play = 180 + 119 - 60  # played with 1:00 left in overtime
+    at(57)
+    assert round(float(ex(im)["glob"][19]), 3) == .3
+    ex = Extractor()
+    assert at(40, 100)[2] == 0  # a timer jump from well above zero is a misread, not overtime
+
+
 def test_team_validator():
     S = states()
     assert not contract_errors(message(s, 0) for s in S.values())

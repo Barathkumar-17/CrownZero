@@ -75,7 +75,8 @@ class Extractor:
         self.cards, self.names, self.costs = z["cards"], [str(n) for n in z["card_names"]], z["card_costs"]
         self.hp = dict.fromkeys(TOWERS, 1.0)
         self.gone = dict.fromkeys(TOWERS, 0)
-        self.slots, self.last_play, self.ref = [None] * 4, MATCH_S, None
+        self.slots, self.last_play, self.ref = [None] * 4, 0, None  # last_play in seconds since the match began
+        self.left, self.overtime = None, None  # last timer reading; timer value overtime started from
 
     def timer(self, im):
         gs = glyphs(im)
@@ -144,14 +145,21 @@ class Extractor:
         on = np.flatnonzero((bar[:, 0] > bar[:, 1] + 50) & (bar[:, 2] > bar[:, 1] + 50))
         elixir = round((on.max() + 1) / len(bar) * 10) if len(on) else 0
         g[0] = elixir / 10
-        g[1] = np.clip((MATCH_S - left) / MATCH_S, 0, 1)
-        if left <= 60:  # rule-derived, on-screen indicator never calibrated
+        # The timer runs down, then starts again for overtime (2:00 or less; a new match starts near 3:00).
+        if self.overtime is None and self.left is not None and self.left <= 15 and self.left + 30 <= left <= 120:
+            self.overtime = left
+        self.left = left
+        now = MATCH_S - left if self.overtime is None else MATCH_S + self.overtime - left  # seconds since the match began
+        g[1] = np.clip(now / MATCH_S, 0, 1)
+        g[3] = self.overtime is not None
+        if left <= 60 or g[3]:  # rule-derived, on-screen indicator never calibrated
             g[2] = 1
             unc.append("global_2")
-        unc.append("global_3")  # overtime screen never seen: 0 is a default, not a reading
+        unc.append("global_3")  # inferred from the timer restarting; the overtime screen itself was never recorded
 
         hand = [self.card(im, b) for b in CAL["hand_slots"]]
-        hand = [None if k not in (None, EMPTY) and hand.count(k) > 1 else k for k in hand]  # a hand has no duplicates: one is a misread
+        names = [self.names[k] if k not in (None, EMPTY) else None for k in hand]  # a card can have several templates
+        hand = [None if n and names.count(n) > 1 else k for k, n in zip(hand, names, strict=True)]  # no duplicates in a hand: one is a misread
         nxt = self.card(im, CAL["next_card"], hand=False)
         mask = np.array([1, 0, 0, 0, 0], np.uint8)
         for i, k in enumerate(hand):
@@ -174,9 +182,9 @@ class Extractor:
                 continue
             name = "empty" if k == EMPTY else self.names[k]
             if self.slots[i] not in (None, "empty", name):
-                self.last_play = left
+                self.last_play = now
             self.slots[i] = name
-        g[19] = np.clip((self.last_play - left) / PLAY_NORM_S, 0, 1)
+        g[19] = np.clip((now - self.last_play) / PLAY_NORM_S, 0, 1)
 
         self.off = self.shake(im)
         for i, t in enumerate(TOWERS):
