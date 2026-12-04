@@ -14,6 +14,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from contracts.validators import SCHEMA, ContractError, validate_state_message
+from vision.unit_types import channel, read_units
 
 CAL = json.loads((HERE / "calibration.json").read_text())
 LOCKED = {c["name"]: c["id"] for c in SCHEMA["deck_config"]["cards"]}
@@ -145,7 +146,8 @@ class Extractor:
         left = self.timer(im)
         if left is None:
             return None
-        unc = list(TROOP_FIELDS)  # ponytail: no archetype classifier yet -> channels stay 0 and are always flagged
+        # Units without a badge (ours, undamaged) and unnamed ones are missing, so the troop channels stay flagged.
+        unc = list(TROOP_FIELDS)
         g = np.zeros(20, np.float32)
         bar = crop(im, CAL["elixir_bar"]).astype(int).mean(0)
         on = np.flatnonzero((bar[:, 0] > bar[:, 1] + 50) & (bar[:, 2] > bar[:, 1] + 50))
@@ -197,6 +199,11 @@ class Extractor:
             g[13 + i] = self.tower(im, t, unc, f"global_{13 + i}")
 
         sp = np.zeros((14, 16, 12), np.float32)
+        for u in read_units(cv2.resize(im, (720, 1600), interpolation=cv2.INTER_AREA) if im.shape[:2] != (1600, 720) else im):
+            ch = channel(u)  # None = type unknown
+            if ch is not None:  # x 0-18 tiles over 12 cols, y 0-32 tiles over 16 rows
+                r_, c_ = min(int(u["y"] / 2), 15), min(int(u["x"] / 1.5), 11)
+                sp[ch, r_, c_] = min(1.0, sp[ch, r_, c_] + u["hp"])
         ty, tx = np.arange(16) * 2 + 1.0, np.arange(12) * 1.5 + 0.75  # cell centres in tiles
         # Own side. The river is tiles 15-17 of 32, so row 8 (tiles 16-18) is half river, half land. It stays legal because
         # a tactical row needs both spatial rows: >= 18 would also ban row 9 and the bridge-front zone (tap centre = tile 18, land).
