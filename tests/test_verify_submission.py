@@ -490,6 +490,32 @@ class VerifierTests(unittest.TestCase):
             self.assertNotIn(str(REPO.resolve()), text)
             self.assertNotIn(REPO.resolve().as_posix(), text)
 
+    def test_cli_report_keeps_latency_text(self):
+        latency = (REPO / "audit" / "logs" / "LATENCY.md").read_text(encoding="utf-8").strip()
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "BENCHMARK_REPORT.md"
+            subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "--checkpoint",
+                    "stable_release/does-not-exist/model.pt",
+                    "--report",
+                    str(report),
+                    "--logs",
+                    str(REPO / "audit" / "logs"),
+                ],
+                cwd=REPO,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            text = report.read_text(encoding="utf-8")
+            self.assertIn("## Measured latency", text)
+            self.assertIn("Latency note:", text)
+            self.assertTrue(text.rstrip().endswith(latency))
+            self.assertLess(text.index("## This run"), text.index("Latency note:"))
+
     def _write_tree(self, root: Path, model_src: str, serve_src: str) -> Path:
         torch, _nn, _functional = self.verifier.import_torch()
         ml = root / "ml"
