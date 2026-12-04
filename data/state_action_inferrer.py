@@ -21,8 +21,10 @@ Every label is checked with contracts.validators.validate_action_for_state befor
 Accuracy (--accuracy): every arena tap in the tap log is a ground-truth play mark (hand-card taps are
 ignored). The first N marks are paired with the nearest inferred play within 1.0 s, each play used at
 most once, and the match rate is checked against the >= 85% on 20 marks target (AGENT_MASTER_SPEC
-section 4). Built and tested on synthetic states and taps only: no real recorded match with a tap
-log exists yet.
+section 4). The target also needs at least ACCURACY_MIN_MATCHED (17) matched plays with a known zone
+and the same 85% rate for known zones over the scored marks, so time-only matches with no zone cannot
+pass. Built and tested on synthetic states and taps only: no real recorded match with a tap log
+exists yet.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from __future__ import annotations
 import argparse
 import collections
 import json
+import math
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -191,6 +194,7 @@ def infer(frames: Sequence[StateFrame], taps: Iterable[Tap] = (), arena: Sequenc
 
 
 ACCURACY_TARGET, ACCURACY_MARKS = 0.85, 20  # AGENT_MASTER_SPEC section 4: >= 85% on 20 marks
+ACCURACY_MIN_MATCHED = math.ceil(ACCURACY_TARGET * ACCURACY_MARKS)  # 17 marks matched to a play with a known zone
 
 
 def accuracy_report(frames: Sequence[StateFrame], taps: Iterable[Tap], arena: Sequence[float] | None = None,
@@ -225,8 +229,15 @@ def accuracy_report(frames: Sequence[StateFrame], taps: Iterable[Tap], arena: Se
     unmatched = [label_record(l) for p, l in enumerate(plays)
                  if p not in match.values() and horizon is not None and l.timestamp_ms <= horizon]
     rate = len(match) / len(marks) if marks else 0.0
+    # Counts matched plays with any known zone. It is not compared with the mark's own tap zone: infer()
+    # may take a play's zone from a different arena tap in its window, so this checks presence, not equality.
+    zoned = sum(plays[p].action_zone_xy is not None for p in match.values())
+    zone_rate = zoned / len(marks) if marks else 0.0
+    meets = (len(marks) >= ACCURACY_MARKS and rate >= ACCURACY_TARGET
+             and zoned >= ACCURACY_MIN_MATCHED and zone_rate >= ACCURACY_TARGET)
     return {"rows": rows, "window_ms": window_ms, "marks": len(marks), "matched": len(match), "match_rate": rate,
-            "meets_target": len(marks) >= ACCURACY_MARKS and rate >= ACCURACY_TARGET, "unmatched_plays": unmatched}
+            "matched_with_zone": zoned, "matched_without_zone": len(match) - zoned, "zone_rate": zone_rate,
+            "meets_target": meets, "unmatched_plays": unmatched}
 
 
 def format_accuracy(report: dict) -> str:
@@ -242,6 +253,8 @@ def format_accuracy(report: dict) -> str:
                "too few marks for" if report["marks"] < ACCURACY_MARKS else "below")
     lines.append(f"match rate {report['matched']}/{report['marks']} = {report['match_rate']:.1%} "
                  f"({verdict} the {ACCURACY_TARGET:.0%} target on {ACCURACY_MARKS} marks); "
+                 f"zones known on {report['matched_with_zone']}/{report['marks']} marks "
+                 f"(zones unknown on {report['matched_without_zone']} matched plays); "
                  f"unmatched inferred plays: {len(report['unmatched_plays'])}")
     return "\n".join(lines)
 

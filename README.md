@@ -109,19 +109,19 @@ uv pip install --python .venv/bin/python -r requirements.txt --index-strategy un
 .venv/bin/python export/count_params.py       # parameter budget check: exits 1 at or above the cap
 ```
 
-Export a model with blank weights, so the loop can run before training:
+Export a model with blank weights, so the loop can run before training. The watchdog and `serve.policy_server` read `stable_release/policy.pt` by default. `ServedPolicy` returns the dict the server reads, with enemy elixir in elixir units (0 to 10):
 
 ```bash
-.venv/bin/python -c "import torch; from ml.model import build_model, load_config
-m = build_model(load_config(), seed=0).eval()
-torch.jit.trace(m, (torch.zeros(1, 56, 16, 12), torch.zeros(1, 20))).save('policy.pt')"
+.venv/bin/python -c "import torch; from export.export_ts import ServedPolicy; from ml.model import build_model, load_config
+m = ServedPolicy(build_model(load_config(), seed=0)).eval()
+torch.jit.script(m).save('stable_release/policy.pt')"
 ```
 
 Run the loop against the simulator, each command in its own terminal:
 
 ```bash
 .venv/bin/python -m serve.orchestrator --source local_sim
-.venv/bin/python -m serve.policy_server --model policy.pt
+.venv/bin/python -m serve.policy_server
 cd ui/dashboard && npm install && npm run dev
 ```
 
@@ -143,6 +143,21 @@ Record a match for training (states, frames and finger taps):
     --taps data/dataset_store/my_match/taps.jsonl --out labels.jsonl
 ```
 
+### Model training and export
+
+```bash
+# PPO stage 1 from blank weights in the simulator (scripted bots as opponents only). Reproduces checkpoints/v1-ppo-s1_*:
+.venv/bin/python ml/train_ppo.py --config ml/configs/ppo.yaml --export-dir checkpoints --export-tag v1-ppo-s1
+.venv/bin/python ml/train_ppo.py --config ml/configs/ppo.yaml --resume runs/<run>/last.pt   # continue a run
+.venv/bin/python ml/train_bc.py --config ml/configs/bc.yaml --max-minutes 2      # blank-weight BC smoke test on synthetic data -> runs/
+.venv/bin/python export/export_ts.py --ckpt runs/<run>/best.pt --tag bc-<run>   # export trained weights -> checkpoints/
+```
+
+`train_ppo.py` writes `runs/<run>/` (config, `metrics.csv`, `last.pt` to resume) and exports three files: `<tag>_<params>M.pt` (TorchScript, for the policy server), its `.json` sidecar (training settings and win rates against each scripted bot, next to a blank-weight baseline), and `<tag>_<params>M_state_dict.pt` (for `audit/verify_submission.py --checkpoint`).
+
+- `CONTRACT_MODEL.md`: how to load and call an exported `.pt` (the interface `serve/policy_server.py` loads).
+- `DATA_FORMAT.md`: the per-match `.npz` layout for real behavioural-cloning data. Switch from synthetic to real data with `synthetic: false` and `data_dir` in `ml/configs/bc.yaml`.
+
 ## Repository layout
 
 | Path | Contents |
@@ -150,12 +165,14 @@ Record a match for training (states, frames and finger taps):
 | `contracts/` | The state and action schema (frozen), validators and a mock state publisher |
 | `vision/` | Phone capture, frame to state extraction, the tap executor, the tap logger, unit badge detection |
 | `sim/` | Gymnasium wrapper over RoyaleSim, scripted opponents, domain randomisation |
-| `ml/` | SpatialPolicyNet and the legal-action masks |
+| `ml/` | SpatialPolicyNet, the legal-action masks, behavioural-cloning data and training |
 | `serve/` | Policy server, 2 Hz orchestrator, process watchdogs |
 | `data/` | Action labelling from states and taps, and the tap detector for clean frames |
 | `ui/dashboard/` | Live battle dashboard (React, Vite) |
+| `export/` | TorchScript export and the parameter budget check |
+| `checkpoints/` | Exported TorchScript models, each with a JSON sidecar |
 | `audit/` | Submission checker: parameter cap, banned imports and APIs, CPU latency, a short training run |
-| `configs/base.yaml` | Model shapes, seeds and the parameter budget |
+| `ml/configs/` | `base.yaml`: model shapes, seeds and the parameter budget; `bc.yaml`: training |
 | `AGENT_MASTER_SPEC.md` | The rules every contributor and coding agent follows |
 
 ## Rules we hold ourselves to

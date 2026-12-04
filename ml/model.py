@@ -12,7 +12,7 @@ from typing import Any, Dict, Optional, Tuple
 import torch
 from torch import Tensor, nn
 
-DEFAULT_CONFIG = Path(__file__).resolve().parent.parent / "configs" / "base.yaml"
+DEFAULT_CONFIG = Path(__file__).resolve().parent / "configs" / "base.yaml"
 
 
 def load_config(path: str | Path = DEFAULT_CONFIG) -> Dict[str, Any]:
@@ -78,6 +78,25 @@ class SpatialPolicyNet(nn.Module):
 
         self.apply(_init_weights)
 
+    def features(
+        self, spatial: Tensor, global_vec: Tensor, h: Optional[Tensor] = None
+    ) -> Tuple[Tensor, Tensor]:
+        """Shared trunk + GRU (sequence of length 1). Returns (z [B,hidden], h_new [1,B,hidden]).
+
+        Training code may put extra heads on z (e.g. a PPO value head); they are not exported.
+        """
+        b = spatial.shape[0]
+        feat = torch.cat([self.trunk(spatial), self.global_proj(global_vec)], dim=1)
+        if h is None:
+            h = torch.zeros(1, b, self.hidden, dtype=feat.dtype, device=feat.device)
+        out, h_new = self.gru(feat.unsqueeze(1), h)
+        return out[:, 0], h_new
+
+    def heads(self, z: Tensor) -> Tuple[Tensor, Tensor, Tensor, Tensor]:
+        """z [B,hidden] -> (card_logits [B,5], zone_logits [B,5,96], win_logit [B,1], enemy_elixir [B,1])."""
+        zone_logits = self.zone_head(z).view(z.shape[0], self.num_cards, self.num_zones)
+        return self.card_head(z), zone_logits, self.win_head(z), self.elixir_head(z)
+
     def forward_core(
         self, spatial: Tensor, global_vec: Tensor, h: Optional[Tensor] = None
     ) -> Tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
@@ -87,15 +106,9 @@ class SpatialPolicyNet(nn.Module):
         (card_logits [B,5], zone_logits [B,5,96], win_logit [B,1],
          enemy_elixir [B,1], h_new [1,B,hidden]).
         """
-        b = spatial.shape[0]
-        feat = torch.cat([self.trunk(spatial), self.global_proj(global_vec)], dim=1)
-        if h is None:
-            h = torch.zeros(1, b, self.hidden, dtype=feat.dtype, device=feat.device)
-        out, h_new = self.gru(feat.unsqueeze(1), h)
-        z = out[:, 0]
-        card_logits = self.card_head(z)
-        zone_logits = self.zone_head(z).view(b, self.num_cards, self.num_zones)
-        return card_logits, zone_logits, self.win_head(z), self.elixir_head(z), h_new
+        z, h_new = self.features(spatial, global_vec, h)
+        card_logits, zone_logits, win_logit, enemy_elixir = self.heads(z)
+        return card_logits, zone_logits, win_logit, enemy_elixir, h_new
 
     def forward(self, spatial: Tensor, global_vec: Tensor) -> Tuple[Tensor, Tensor, Tensor, Tensor]:
         """PUBLIC CONTRACT: zero hidden state, returns
