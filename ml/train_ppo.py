@@ -231,6 +231,55 @@ def _fmt_eval(rows: List[Dict[str, Any]]) -> str:
     return ", ".join(f"{r['opponent']} {r['wins']}/{r['matches']} won" for r in rows)
 
 
+def blank_baseline(cfg: Dict[str, Any], seed: int, run_dir: Path) -> List[Dict[str, Any]]:
+    """The blank-weight evaluation train() runs first (same seed, so the same matches), cached in run_dir."""
+    import json
+
+    path = run_dir / "baseline_eval.json"
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    model_cfg = load_config(_resolve(cfg["model_config"]))
+    rows = evaluate_all(build_model(model_cfg, seed=seed).eval(), cfg, seed=10_000 + seed)
+    path.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+    return rows
+
+
+def export_snapshot(cfg: Dict[str, Any], last_pt: str | Path, export_dir: str | Path, tag: str) -> Dict[str, Any]:
+    """Export a mid-run snapshot (runs/<run>/last.pt) like a finished run: TorchScript + sidecar +
+    state_dict, evaluated on every eval opponent (full and troop-blanked) next to the blank-weight baseline."""
+    ck = torch.load(_resolve(last_pt), map_location="cpu", weights_only=True)
+    seed = int(ck.get("seed", cfg["seed"]))
+    model_cfg = load_config(_resolve(cfg["model_config"]))
+    net = build_model(model_cfg, seed=seed)
+    net.load_state_dict({k[len("net."):]: v for k, v in ck["actor_critic"].items() if k.startswith("net.")})
+    net.eval()
+    run_dir = _resolve(last_pt).parent
+    baseline = blank_baseline(cfg, seed, run_dir)
+    trained = evaluate_all(net, cfg, seed=20_000 + seed)
+    blanked = evaluate_all(net, cfg, seed=20_000 + seed, blank_troops=True)
+    print(f"snapshot update {ck['update']} ({ck['env_steps']:,} steps): {_fmt_eval(trained)}")
+    print(f"  troops blanked: {_fmt_eval(blanked)}")
+    print(f"  baseline:       {_fmt_eval(baseline)}")
+    protocol = (f"{cfg['eval']['n_envs']} envs x {cfg['eval']['matches_per_env']} matches per opponent, "
+                f"{'argmax' if cfg['eval']['greedy'] else 'sampled'} actions as served")
+    meta = {
+        "weights": f"PPO stage 1 from blank weights (seed {seed}), {ck['env_steps']:,} simulator steps, "
+                   f"{ck['update']} updates (mid-run snapshot)",
+        "training": {"script": "ml/train_ppo.py", "config": cfg, "env_steps": int(ck["env_steps"]),
+                     "updates": int(ck["update"]), "snapshot_of": str(Path(last_pt).as_posix()),
+                     "finished": False, "opponents": list(cfg["opponents"])},
+        "evaluation": {"protocol": protocol, "trained": trained, "blank_weight_baseline": baseline,
+                       "troops_blanked": blanked},
+    }
+    from export.export_ts import export
+
+    exp = export(model_cfg, tag=tag, seed=seed, out_dir=_resolve(export_dir), model=net, extra_meta=meta)
+    sd_path = exp["pt"].with_name(exp["pt"].stem + "_state_dict.pt")
+    torch.save(net.state_dict(), sd_path)
+    return {"export": exp, "state_dict": sd_path, "trained": trained, "troops_blanked": blanked,
+            "baseline": baseline, "update": int(ck["update"]), "env_steps": int(ck["env_steps"])}
+
+
 def train(cfg: Dict[str, Any], seed: Optional[int] = None, max_minutes: Optional[float] = None,
           resume: Optional[str | Path] = None, export_dir: Optional[str] = None,
           export_tag: Optional[str] = None) -> Dict[str, Any]:
@@ -459,6 +508,8 @@ def main(argv=None) -> int:
     ap.add_argument("--evaluate", default=None, metavar="STATE_DICT",
                     help="only evaluate this state_dict (full observation and troop channels blanked)")
     ap.add_argument("--sidecar", default=None, help="with --evaluate: write the results into this .json")
+    ap.add_argument("--export-snapshot", default=None, metavar="LAST_PT",
+                    help="export and evaluate a mid-run runs/<run>/last.pt (uses --export-dir/--export-tag)")
     ap.add_argument("--matches-per-env", type=int, default=None, help="override eval.matches_per_env")
     args = ap.parse_args(argv)
     with open(args.config, "r", encoding="utf-8") as f:
@@ -467,6 +518,9 @@ def main(argv=None) -> int:
         cfg["eval"]["matches_per_env"] = args.matches_per_env
     if args.evaluate:
         evaluate_checkpoint(cfg, args.evaluate, args.sidecar)
+        return 0
+    if args.export_snapshot:
+        export_snapshot(cfg, args.export_snapshot, args.export_dir or "checkpoints", args.export_tag or "snapshot")
         return 0
     train(cfg, seed=args.seed, max_minutes=args.max_minutes, resume=args.resume,
           export_dir=args.export_dir, export_tag=args.export_tag)
