@@ -10,6 +10,7 @@ from pathlib import Path
 import gymnasium as gym
 import numpy as np
 
+from contracts.validators import check_card_mask_consistency, expected_card_mask
 from sim.domain_rand import DomainRandomizationWrapper
 from sim.scripted_opponents import (
     BridgeSpamBot,
@@ -70,7 +71,7 @@ class FakeClashEnv(gym.Env):
         self.action_space = gym.spaces.Dict(
             {
                 "action_card_slot": gym.spaces.Discrete(5),
-                "action_zone_xy": gym.spaces.MultiDiscrete([12, 8]),
+                "action_zone_xy": gym.spaces.MultiDiscrete([8, 12]),
             }
         )
         self.observation_space = gym.spaces.Dict(
@@ -103,7 +104,7 @@ class FakeClashEnv(gym.Env):
 
 def action_is_legal(obs, action) -> bool:
     slot = action["action_card_slot"]
-    x, y = action["action_zone_xy"]
+    y, x = action["action_zone_xy"]
     if slot not in range(5) or x not in range(12) or y not in range(8):
         return False
     if slot == 0:
@@ -148,7 +149,7 @@ class OpponentTests(unittest.TestCase):
             slot = action["action_card_slot"]
             seen.add(slot)
             if slot == 1:
-                self.assertEqual(action["action_zone_xy"], [0, 7])
+                self.assertEqual(action["action_zone_xy"], [7, 0])
             self.assertNotIn(slot, (2, 4))
         self.assertEqual(seen, {0, 1, 3})
 
@@ -180,7 +181,7 @@ class OpponentTests(unittest.TestCase):
         full = make_obs(9.0, [(0, 3), (2, 5), (3, 4), (6, 4)])
         self.assertEqual(
             PassiveBot().act(full),
-            {"action_card_slot": 1, "action_zone_xy": [5, 7]},
+            {"action_card_slot": 1, "action_zone_xy": [7, 5]},
         )
 
         # A threat outranks the leak rule. Same board at 9 elixir still answers the unit.
@@ -201,14 +202,14 @@ class OpponentTests(unittest.TestCase):
         board = make_obs(5.0, [(0, 3), (2, 5), (3, 4), (6, 4)])
         self.assertEqual(
             BridgeSpamBot().act(board),
-            {"action_card_slot": 1, "action_zone_xy": [2, 4]},
+            {"action_card_slot": 1, "action_zone_xy": [4, 2]},
         )
         self.assertEqual(BridgeSpamBot().act(board), BridgeSpamBot().act(board))
 
         spell_only = make_obs(3.0, [(7, 3), (2, 5), None, None])
         self.assertEqual(
             BridgeSpamBot().act(spell_only),
-            {"action_card_slot": 1, "action_zone_xy": [2, 4]},
+            {"action_card_slot": 1, "action_zone_xy": [4, 2]},
         )
 
         # Troop wins the tie with a same-cost spell.
@@ -223,7 +224,7 @@ class OpponentTests(unittest.TestCase):
         self.assertEqual(HeavyBeatdownBot().act(make_obs(4.0, hand)), WAIT)
         self.assertEqual(
             HeavyBeatdownBot().act(make_obs(5.0, hand)),
-            {"action_card_slot": 2, "action_zone_xy": [5, 7]},
+            {"action_card_slot": 2, "action_zone_xy": [7, 5]},
         )
         # Giant is legal at 9 elixir too, so it is played instead of the support troop.
         self.assertEqual(
@@ -235,7 +236,7 @@ class OpponentTests(unittest.TestCase):
         self.assertEqual(HeavyBeatdownBot().act(make_obs(6.0, no_giant)), WAIT)
         self.assertEqual(
             HeavyBeatdownBot().act(make_obs(9.0, no_giant)),
-            {"action_card_slot": 2, "action_zone_xy": [5, 7]},
+            {"action_card_slot": 2, "action_zone_xy": [7, 5]},
         )
         spells = [(6, 4), (7, 3), None, None]
         self.assertEqual(HeavyBeatdownBot().act(make_obs(10.0, spells)), WAIT)
@@ -426,7 +427,19 @@ class DomainRandTests(unittest.TestCase):
                 self.assertLessEqual(value, high + 1e-4)
                 frame, _reward, _terminated, _truncated, _info = env.step(WAIT)
 
-    def test_action_delay_is_one_or_two_ticks(self):
+    def test_card_mask_follows_the_noisy_elixir(self):
+        obs = make_obs(3.0, [(0, 3), (3, 4), None, None])
+        obs["legal_card_mask"] = expected_card_mask(obs["global_vector"])
+        seen = set()
+        for seed in range(20):
+            env = FakeClashEnv(obs, share_arrays=True)
+            frame, _info = DomainRandomizationWrapper(env, seed=seed).reset(seed=seed)
+            check_card_mask_consistency(frame["legal_card_mask"], frame["global_vector"])
+            seen.add(int(frame["legal_card_mask"][1]))
+        self.assertEqual(seen, {0, 1})
+        self.assertEqual(obs["legal_card_mask"].tolist(), [1, 1, 0, 0, 0])
+
+    def test_action_delay_is_one_tick(self):
         lags = set()
         base = make_obs(5.0, [(0, 3), None, None, None])
         for seed in range(24):
@@ -441,12 +454,12 @@ class DomainRandTests(unittest.TestCase):
             lag = 0
             while lag < len(received) and received[lag] == WAIT:
                 lag += 1
-            self.assertIn(lag, (1, 2))
+            self.assertEqual(lag, 1)
             for index, action in enumerate(sent):
                 if index + lag < len(received):
                     self.assertEqual(received[index + lag], action)
             lags.add(lag)
-        self.assertEqual(lags, {1, 2})
+        self.assertEqual(lags, {1})
 
     def test_delay_copies_the_action_and_does_not_mutate_env_arrays(self):
         obs = filled_interior(4.0)
@@ -522,7 +535,7 @@ class DomainRandTests(unittest.TestCase):
             self.assertEqual(guard, 8)
             for received in env.env.received:
                 self.assertIn(received["action_card_slot"], range(5))
-                x, y = received["action_zone_xy"]
+                y, x = received["action_zone_xy"]
                 self.assertIn(x, range(12))
                 self.assertIn(y, range(8))
         self.assertEqual(steps, 400)

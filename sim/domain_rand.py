@@ -8,14 +8,15 @@ from collections import deque
 import gymnasium as gym
 import numpy as np
 
+from contracts.validators import expected_card_mask
 from sim.scripted_opponents import Action
 
 
 class DomainRandomizationWrapper(gym.Wrapper):
     """Drops unit cells, jitters tiles, perturbs elixir, and delays actions.
 
-    One env step of delay stands for 300 ms of USB ADB lag, so a delay of
-    1 or 2 steps is 300-600 ms. The delay is drawn once per episode.
+    The target is 300-600 ms of USB ADB lag. At 2 Hz one env step is 500 ms, so
+    one step is the only whole-step delay in that range.
     """
 
     UNIT_CHANNELS = 12
@@ -42,7 +43,7 @@ class DomainRandomizationWrapper(gym.Wrapper):
         obs, info = self.env.reset(seed=seed, options=options)
         self._dropout_left = 0
         self._dropout_mask = None
-        self._delay = int(self._rng.integers(1, 3))
+        self._delay = 1
         self._pending = deque(Action.wait() for _ in range(self._delay))
         return self._randomize(obs), info
 
@@ -75,6 +76,8 @@ class DomainRandomizationWrapper(gym.Wrapper):
         out = dict(obs)
         out["spatial_grid"] = spatial
         out["global_vector"] = global_vector
+        if "legal_card_mask" in out:  # must agree with the elixir the agent sees
+            out["legal_card_mask"] = expected_card_mask(global_vector)
         return out
 
     @staticmethod

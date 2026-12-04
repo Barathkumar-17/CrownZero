@@ -4,7 +4,9 @@ import pytest
 
 pytest.importorskip("royalesim")
 from contracts import validators as v
+from sim.domain_rand import DomainRandomizationWrapper
 from sim.env_wrapper import CARDS, ClashEnv, zone_to_engine, TILE
+from sim.scripted_opponents import BridgeSpamBot, HeavyBeatdownBot, PassiveBot, RandomBot
 
 
 class RandomLegal:
@@ -79,3 +81,18 @@ def test_illegal_action_is_a_wait():
 def test_zone_geometry():
     assert zone_to_engine(0, 7, 0) == (int(.75 * TILE), 2 * TILE - 1)
     assert zone_to_engine(1, 7, 0) == (int(17.25 * TILE), 30 * TILE + 1)
+
+
+@pytest.mark.parametrize("bot", [PassiveBot(), RandomBot(7), BridgeSpamBot(), HeavyBeatdownBot()], ids=lambda b: type(b).__name__)
+def test_scripted_bots_play_legally_under_domain_randomization(bot):
+    env, me, plays = DomainRandomizationWrapper(ClashEnv(bot), seed=0), RandomLegal(0), 0
+    for seed in range(3):
+        o, _ = env.reset(seed=seed)
+        done = False
+        while not done:
+            check(o)
+            before = env.unwrapped.last_play[1]
+            o, _, done, _, info = env.step(me.act(o))
+            plays += env.unwrapped.last_play[1] != before
+            assert not info["opponent_illegal"] and info["opponent_refused"] in (None, "GAME_OVER")
+    assert plays
