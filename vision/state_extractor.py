@@ -55,13 +55,17 @@ def gold(im, box):
 
 
 def bar_fill(im, box, ally):
-    """Filled fraction of an HP bar (white = hit flash)."""
+    """Filled fraction of an HP bar (white = hit flash). The fill is one run from the left edge; colour or white
+    anywhere else, or white past the coloured fill, is a spell flash over the track -> None (unreadable)."""
     c = crop(im, box).astype(int).mean(0)
     r, g, b = c.T
-    on = (b > r + 60) & (b > 170) if ally else (r > g + 90) & (r > 170)
-    on |= c.min(1) > 215
+    col = (b > r + 60) & (b > 170) if ally else (r > g + 90) & (r > 170)
+    on = col | (c.min(1) > 215)
     if on.any():
-        return (np.flatnonzero(on).max() + 1) / len(on)
+        i = np.flatnonzero(on)
+        if i[0] > .08 * len(on) or np.diff(i).max(initial=1) > 2 or col.sum() > .1 * len(on) and i[-1] > np.flatnonzero(col)[-1] + 1:
+            return None
+        return (i[-1] + 1) / len(on)
     empty = np.abs(c - (65, 80, 113)).max(1) < 30  # bare ally track; enemy/king tracks fall through to None
     return 0.01 if empty.mean() > 0.8 else None    # alive, but the sliver is under one pixel
 

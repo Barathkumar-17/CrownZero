@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import adb_executor
 from adb_executor import from_message, refusal, taps
 from contracts.validators import SCHEMA, ContractError
-from state_extractor import LOCKED, Extractor, contract_errors, load, message, replay
+from state_extractor import CAL, LOCKED, Extractor, bar_fill, contract_errors, load, message, replay
 
 HERE = Path(__file__).parent
 STORE = HERE.parent / "data/dataset_store"
@@ -82,6 +82,21 @@ def test_same_card_read_by_two_different_templates_is_unreadable():
     ex.card = lambda *a, **k: next(picks)
     s = ex(im)
     assert s["cards"][:4] == [None, "archers", None, "fireball"] and not contract_errors([message(s, 0)])
+
+
+def test_spell_flash_past_the_fill_is_not_hp():
+    """A white or ice-blue spell flash over the empty track must not extend a damaged bar: same reading, or None."""
+    for name, t, hp in (("units_0046", "ally_left", .443), ("cards_0106", "ally_king", .355)):  # blue fill; white hit flash
+        im, box = load(HERE / f"fixtures/{name}.png"), CAL["towers"][t]["bar"]
+        H, W = im.shape[:2]
+        assert abs(bar_fill(im, box, True) - hp) < .035  # the genuine hit flash (whole fill white) still reads
+        x0, x1, y0, y1 = int(box[0] * W), int(box[2] * W), int(box[1] * H) - 3, int(box[3] * H) + 3
+        for col, spans in (((255, 255, 255), ((.4, .9), (.6, .9), (.8, 1))), ((180, 220, 255), ((.6, .9), (.8, 1)))):
+            for a, b in spans:
+                fl = im.copy()
+                fl[y0:y1, x0 + int(a * (x1 - x0)):x0 + int(b * (x1 - x0))] = col
+                v = bar_fill(fl, box, True)
+                assert v is None or abs(v - hp) < .035, (name, col, a, b, v)
 
 
 def test_overtime():
