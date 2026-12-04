@@ -313,14 +313,13 @@ Record a match for training (states, frames and finger taps):
 # PPO stage 1 from blank weights in the simulator (scripted bots as opponents only). Reproduces checkpoints/v1-ppo-s1_*:
 .venv/bin/python ml/train_ppo.py --config ml/configs/ppo.yaml --export-dir checkpoints --export-tag v1-ppo-s1
 .venv/bin/python ml/train_ppo.py --config ml/configs/ppo.yaml --resume runs/<run>/last.pt   # continue a run
-.venv/bin/python ml/train_bc.py --config ml/configs/bc.yaml --max-minutes 2      # blank-weight BC smoke test on synthetic data -> runs/
-.venv/bin/python export/export_ts.py --ckpt runs/<run>/best.pt --tag bc-<run>   # export trained weights -> checkpoints/
+.venv/bin/python ml/train_bc.py --config ml/configs/ablation_bc_default.yaml --data <league.npz> --out runs/bc --epochs 1 --no-wandb --device cpu   # league BC smoke test; <league.npz> from scripts/prepare_recordings.py or scripts/run_all_ablations.py -> runs/bc/best_bc.pt
 ```
 
 `train_ppo.py` writes `runs/<run>/` (config, `metrics.csv`, `last.pt` to resume) and exports three files: `<tag>_<params>M.pt` (TorchScript, for the policy server), its `.json` sidecar (training settings and win rates against each scripted bot, next to a blank-weight baseline), and `<tag>_<params>M_state_dict.pt` (for `audit/verify_submission.py --checkpoint`).
 
 - `docs/CONTRACT_MODEL.md`: how to load and call an exported `.pt` (the interface `serve/policy_server.py` loads).
-- `docs/DATA_FORMAT.md`: the per-match `.npz` layout for real behavioural-cloning data. Switch from synthetic to real data with `synthetic: false` and `data_dir` in `ml/configs/bc.yaml`.
+- `docs/DATA_FORMAT.md`: the per-match `.npz` layout for real behavioural-cloning data. Pass real data to `ml/train_bc.py` with `--data <file.npz or directory>`.
 
 ## Which files are live
 
@@ -329,7 +328,7 @@ The repository holds two stacks that share `vision/`, `contracts/` and `data/`. 
 | | League stack (submission) | Original stack (earlier, kept for the phone loop) |
 |---|---|---|
 | Model | `ml/league_model.py`, ClashRoyaleNet, 1,742,593 parameters | `ml/model.py`, SpatialPolicyNet, 3,822,567 parameters |
-| Training | `ml/train_bc_league.py`, `ml/train_ppo_league.py`, `ml/finetune_live.py` | `ml/train_bc.py`, `ml/train_ppo.py` |
+| Training | `ml/train_bc_league.py` (not on main), `ml/train_ppo_league.py`, `ml/finetune_live.py` | `ml/train_bc.py`, `ml/train_ppo.py` |
 | Simulator | `sim/league_env.py`, `sim/league_opponents.py`, `sim/league_domain_rand.py` | `sim/env_wrapper.py` (RoyaleSim), `sim/scripted_opponents.py` |
 | Serving | `serve/league_orchestrator.py`, `serve/league_policy_server.py`, `serve/league_watchdogs.py` | `serve/orchestrator.py`, `serve/policy_server.py`, `serve/watchdogs.py` |
 | Checkpoints | `stable_release/v4-frozen/` (untrained frontier-model initial weights (runs/v2_frontier_init.pt), 1,742,593 params, origin not yet confirmed, not trained) | `checkpoints/` |

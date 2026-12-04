@@ -12,13 +12,11 @@ This guide walks through training `ClashRoyaleNet` v2 from Clash Royale screen r
 
 ## Step 1: Pull the repository and install dependencies
 
-Clone the repository or pull the latest branch. Use `feat/frontier-2026-rl` while the branch is open, or `main` after the merge.
+Clone the repository, or pull the latest `main` if you already have it.
 
 ```bash
-git clone https://github.com/Hexraei/clash-royale-dl-model.git
-cd clash-royale-dl-model
-git checkout feat/frontier-2026-rl
-git pull origin feat/frontier-2026-rl
+git clone https://github.com/Hexraei/CrownZero.git
+cd CrownZero
 ```
 
 Create a Python 3.12 virtual environment and install `requirements.txt`.
