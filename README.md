@@ -260,7 +260,7 @@ python -m serve.policy_server --model stable_release/v4-frozen/model.pt
 python -m serve.orchestrator --source local_sim
 ```
 
-`audit/BENCHMARK_REPORT.md` and `audit/logs/` hold the results of the fast run. `docs/STATUS.md` tracks each slice, `docs/STAGE_PITCH_AND_QA.md` has the stage script, and [docs/FRIEND_TRAINING_GUIDE.md](docs/FRIEND_TRAINING_GUIDE.md) covers end-to-end training from screen recordings with `scripts/train_from_recordings.py`.
+`audit/BENCHMARK_REPORT.md` and `audit/logs/` hold the results of an early fast run (2 to 6 games per row) on the old simulator with the old 888,521-parameter net, not results for the current model. `docs/STATUS.md` tracks each slice, `docs/STAGE_PITCH_AND_QA.md` has the stage script, and [docs/FRIEND_TRAINING_GUIDE.md](docs/FRIEND_TRAINING_GUIDE.md) covers end-to-end training from screen recordings with `scripts/train_from_recordings.py`.
 
 ## Quick start
 
