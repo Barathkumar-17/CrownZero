@@ -20,3 +20,7 @@ data/dataset_store/human_matches/*
 data/dataset_store/processed/*
 data/dataset_store/yt_frames/*
 !data/dataset_store/*/.gitkeep
+
+# ML: generated synthetic data and training runs (never commit)
+data/synthetic/
+runs/
