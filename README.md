@@ -121,9 +121,14 @@ Record a match for training (states, frames and finger taps):
 ### Model training and export
 
 ```bash
+# PPO stage 1 from blank weights in the simulator (scripted bots as opponents only). Reproduces checkpoints/v1-ppo-s1_*:
+.venv/bin/python ml/train_ppo.py --config ml/configs/ppo.yaml --export-dir checkpoints --export-tag v1-ppo-s1
+.venv/bin/python ml/train_ppo.py --config ml/configs/ppo.yaml --resume runs/<run>/last.pt   # continue a run
 .venv/bin/python ml/train_bc.py --config ml/configs/bc.yaml --max-minutes 2      # blank-weight BC smoke test on synthetic data -> runs/
 .venv/bin/python export/export_ts.py --ckpt runs/<run>/best.pt --tag bc-<run>   # export trained weights -> checkpoints/
 ```
+
+`train_ppo.py` writes `runs/<run>/` (config, `metrics.csv`, `last.pt` to resume) and exports three files: `<tag>_<params>M.pt` (TorchScript, for the policy server), its `.json` sidecar (training settings and win rates against each scripted bot, next to a blank-weight baseline), and `<tag>_<params>M_state_dict.pt` (for `audit/verify_submission.py --checkpoint`).
 
 - `CONTRACT_MODEL.md`: how to load and call an exported `.pt` (the interface `serve/policy_server.py` loads).
 - `DATA_FORMAT.md`: the per-match `.npz` layout for real behavioural-cloning data. Switch from synthetic to real data with `synthetic: false` and `data_dir` in `ml/configs/bc.yaml`.
