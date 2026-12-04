@@ -1,0 +1,59 @@
+"""USB phone frame grabber: adb screenrecord H.264 stream -> ffmpeg -> newest RGB frame.
+Decisions at 2 Hz; get() waits at most 150 ms for a new frame, then reuses the last valid one."""
+import subprocess, threading, time
+
+W, H = 720, 1600  # decode size; all calibration is in screen fractions, so resolution is free
+
+
+class PhoneCapture:
+    def __init__(self, serial=None):
+        self.adb = ["adb"] + (["-s", serial] if serial else [])
+        self._cond = threading.Condition()
+        self._frame, self._ts, self._given = None, 0, 0
+        self._stop, self._procs = False, []
+        self.stale_reuses = 0
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self):
+        import numpy as np
+        n = W * H * 3
+        while not self._stop:  # screenrecord caps at 180 s per run -> restart
+            rec = subprocess.Popen(self.adb + ["exec-out", "screenrecord", "--output-format=h264", "--size", f"{W}x{H}",
+                                               "--bit-rate", "8000000", "--time-limit", "180", "-"],
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            # small probesize matters: the default buffers megabytes before emitting frame 1
+            dec = subprocess.Popen(["ffmpeg", "-loglevel", "quiet", "-probesize", "32", "-analyzeduration", "0",
+                                    "-fflags", "nobuffer", "-flags", "low_delay", "-f", "h264", "-i", "-",
+                                    "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                                   stdin=rec.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            rec.stdout.close()
+            self._procs = [rec, dec]
+            while not self._stop:
+                buf = dec.stdout.read(n)
+                if len(buf) < n:
+                    break
+                im = np.frombuffer(buf, np.uint8).reshape(H, W, 3)
+                if im[::16, ::16].std() < 5:  # black / blank frame
+                    continue
+                with self._cond:
+                    self._frame, self._ts = im, int(time.time() * 1000)
+                    self._cond.notify_all()
+            self._kill()
+            time.sleep(0.2)
+
+    def _kill(self):  # only processes we started; the phone side exits when its pipe closes
+        for p in self._procs:
+            p.terminate()
+            p.wait()
+
+    def get(self, timeout=0.15):
+        """-> (frame RGB uint8 [H,W,3] or None, host receive time ms, is_stale)"""
+        with self._cond:
+            fresh = self._cond.wait_for(lambda: self._ts > self._given, timeout)
+            self.stale_reuses += not fresh
+            self._given = self._ts
+            return self._frame, self._ts, not fresh
+
+    def close(self):
+        self._stop = True
+        self._kill()
