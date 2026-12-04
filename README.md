@@ -371,4 +371,8 @@ CI (`.github/workflows/tests.yml`) runs pytest on Linux and Windows. Run `ruff c
 | [@Hexraei](https://github.com/Hexraei) | Phone vision, simulator, serving loop |
 | [@SriyazhiniS](https://github.com/SriyazhiniS) | Match data and benchmarks |
 
+## License
+
+MIT, see [LICENSE](LICENSE).
+
 Clash Royale is a trademark of Supercell. This is an unofficial research project with no affiliation to Supercell.
