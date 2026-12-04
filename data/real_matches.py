@@ -277,10 +277,10 @@ def build_processed(human_dir: str | Path, yt_dir: str | Path, out_dir: str | Pa
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     written = [p for src, name, d in dedupe(matches) if (p := build_match(src, name, d, out_dir, arena)) is not None]
-    remove_stale(out_dir, written)
-    if not written:
+    if not written:  # before the cleanup, so a failed build never deletes earlier outputs
         raise EmptyDataError(f"{len(matches)} recorded match(es) found but no frame was kept by the labeller; "
                              f"nothing written to {out_dir}")
+    remove_stale(out_dir, written)
     return written
 
 

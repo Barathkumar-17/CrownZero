@@ -362,6 +362,17 @@ def test_stale_outputs_removed_others_kept(dirs, capsys):
     assert "removed stale" in capsys.readouterr().err
 
 
+def test_build_that_keeps_no_frame_deletes_nothing(dirs, monkeypatch):
+    human, yt, out = dirs
+    write_fake_human_match(human / "old_match", T=5)
+    rm.build_processed(human, yt, out)
+    (human / "old_match").rename(human / "new_match")  # old output is now stale
+    monkeypatch.setattr(rm, "label_frames", lambda frames, taps, arena=None: Labels(
+        np.zeros(len(frames), np.int64), np.zeros(len(frames), np.int64), np.zeros(len(frames), bool)))
+    with pytest.raises(rm.EmptyDataError, match="no frame was kept"):
+        rm.build_processed(human, yt, out)
+    assert (out / "human_old_match.npz").exists()  # a failed build removes nothing
+
 def test_same_recording_in_both_sources_written_once(dirs, capsys):
     human, yt, out = dirs
     write_fake_human_match(yt / "a_copy", T=6)
