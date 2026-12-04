@@ -211,16 +211,19 @@ class Supervisor:
         if child.log is None or child.log.closed:
             child.log = open(self.log_dir / f"{child.name}.log", "ab", buffering=0)
         child.log.write(f"\n=== start #{child.restarts} {child.argv}\n".encode())
+        popen_kwargs: dict[str, Any] = {
+            "cwd": REPO_ROOT,
+            "env": self.env,
+            "stdin": subprocess.DEVNULL,
+            "stdout": child.log,
+            "stderr": subprocess.STDOUT,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        else:
+            popen_kwargs["start_new_session"] = True
         try:
-            child.proc = subprocess.Popen(
-                child.argv,
-                cwd=REPO_ROOT,
-                env=self.env,
-                stdin=subprocess.DEVNULL,
-                stdout=child.log,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+            child.proc = subprocess.Popen(child.argv, **popen_kwargs)
         except OSError as e:
             child.log.write(f"=== spawn failed: {e}\n".encode())
             child.proc = None
@@ -233,7 +236,10 @@ class Supervisor:
         if proc is None or proc.poll() is not None:
             return
         try:
-            os.killpg(proc.pid, sig)
+            if os.name == "nt":
+                proc.terminate()
+            else:
+                os.killpg(proc.pid, sig)
         except OSError:
             pass
 
@@ -245,7 +251,10 @@ class Supervisor:
             proc.wait(timeout=max(0.0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
+                if os.name == "nt":
+                    proc.kill()
+                else:
+                    os.killpg(proc.pid, signal.SIGKILL)
             except OSError:
                 pass
             proc.wait()

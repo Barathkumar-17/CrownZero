@@ -123,16 +123,16 @@ def frame_at(t):
             row.append(round(v, 4))
             if v > best_v:
                 best_v = v
-                best = (c, r)
+                best = (r, c)
         heat.append(row)
-    x, y = best
+    br, bc = best
     base = 0.55 + 0.12 * math.sin(t * 0.4)
     plays = []
-    for i, (dx, dy) in enumerate(((0, 0), (1, 0), (0, 1))):
+    for i, (dr, dc) in enumerate(((0, 0), (0, 1), (1, 0))):
         plays.append(
             {
                 "card": CARDS[(int(t) + i * 2) % len(CARDS)],
-                "zone": [min(11, max(0, x + dx)), min(7, max(0, y + dy))],
+                "zone": [min(7, max(0, br + dr)), min(11, max(0, bc + dc))],
                 "prob": round(max(0.05, base - i * 0.16), 4),
             }
         )
@@ -143,7 +143,7 @@ def frame_at(t):
         "schema_version": "1.0.0",
         "timestamp_ms": int(time.time() * 1000),
         "action_card_slot": slot,
-        "action_zone_xy": [x, y],
+        "action_zone_xy": [br, bc],
         "heatmap_8x12": heat,
         "top3_plays": plays,
         "win_prob": round(win, 4),

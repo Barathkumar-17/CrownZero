@@ -152,7 +152,8 @@ def test_non_numeric_dtypes_rejected():
         (4, 8, "hand_card_ids"),
         (4, 1.5, "integers"),
         (8, 0.9, "cost_norm"),
-        (12, -1, "next_card_id"),
+        (12, -2, "next_card_id"),
+        (12, 8, "next_card_id"),
         (15, -0.1, "tower_hp"),
     ],
 )
@@ -161,6 +162,12 @@ def test_global_vector_field_rules(idx, val, match):
     gvec[idx] = val
     with pytest.raises(ContractError, match=match):
         v.validate_global_vector(gvec)
+
+
+def test_unknown_next_card_id_allowed():
+    gvec = valid_gvec()
+    gvec[12] = -1.0
+    v.validate_global_vector(gvec)
 
 
 def test_global_vector_rejects_duplicate_hand_card():
@@ -436,12 +443,28 @@ def test_default_children_are_the_four_services():
 def _pid_alive(pid: int | None) -> bool:
     if not pid or pid <= 0:
         return False
+    if os.name == "nt":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        k32 = ctypes.windll.kernel32
+        handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == STILL_ACTIVE
+        finally:
+            k32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
     except PermissionError:
         return True
+    except OSError:
+        return False
     return True
 
 
@@ -509,10 +532,11 @@ def test_start_is_idempotent(tmp_path):
     finally:
         sup.shutdown(grace_s=2)
         if pid is not None and _pid_alive(pid):
-            os.kill(pid, signal.SIGKILL)
+            os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
     assert not _pid_alive(pid)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX SIGTERM/SIGINT handler delivery")
 @pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
 def test_signal_stops_children(tmp_path, sig):
     repo = str(Path(__file__).resolve().parents[1])
@@ -567,4 +591,4 @@ def test_signal_stops_children(tmp_path, sig):
             proc.kill()
             proc.wait(timeout=5)
         if child_pid is not None and _pid_alive(child_pid):
-            os.kill(child_pid, signal.SIGKILL)
+            os.kill(child_pid, getattr(signal, "SIGKILL", signal.SIGTERM))

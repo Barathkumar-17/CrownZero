@@ -90,13 +90,18 @@ function asNumber(value) {
   return Number.isFinite(n) ? n : null;
 }
 
-function parsePolicyMessage(raw) {
-  let msg;
+export function parsePolicyMessage(raw) {
+  let parsed;
   try {
-    msg = JSON.parse(raw);
+    parsed = JSON.parse(raw);
   } catch {
     return null;
   }
+  // Accept both unwrapped policy messages and wrapped {vision_to_policy, policy_to_executor_and_ui} envelopes.
+  const msg =
+    parsed && typeof parsed === "object" && parsed.policy_to_executor_and_ui
+      ? parsed.policy_to_executor_and_ui
+      : parsed;
   if (!msg || msg.schema_version !== "1.0.0") return null;
 
   const heat = msg.heatmap_8x12;
@@ -114,21 +119,22 @@ function parsePolicyMessage(raw) {
     heatmap.push(out);
   }
 
+  // Canonical order: [row 0..7, col 0..11] matching contracts/validators.py and vision/adb_executor.py.
   if (!Array.isArray(msg.action_zone_xy) || msg.action_zone_xy.length < 2) return null;
-  const x = asNumber(msg.action_zone_xy[0]);
-  const y = asNumber(msg.action_zone_xy[1]);
-  if (x == null || y == null) return null;
+  const zRow = asNumber(msg.action_zone_xy[0]);
+  const zCol = asNumber(msg.action_zone_xy[1]);
+  if (zRow == null || zCol == null || zRow < 0 || zRow >= 8 || zCol < 0 || zCol >= 12) return null;
 
   if (!Array.isArray(msg.top3_plays)) return null;
   const plays = [];
   for (const play of msg.top3_plays.slice(0, 3)) {
     if (!play || typeof play.card !== "string") return null;
     if (!Array.isArray(play.zone) || play.zone.length < 2) return null;
-    const px = asNumber(play.zone[0]);
-    const py = asNumber(play.zone[1]);
+    const pr = asNumber(play.zone[0]);
+    const pc = asNumber(play.zone[1]);
     const prob = asNumber(play.prob);
-    if (px == null || py == null || prob == null) return null;
-    plays.push({ card: play.card, zone: [px, py], prob });
+    if (pr == null || pc == null || prob == null || pr < 0 || pr >= 8 || pc < 0 || pc >= 12) return null;
+    plays.push({ card: play.card, zone: [pr, pc], prob });
   }
 
   const winProb = asNumber(msg.win_prob);
@@ -143,7 +149,7 @@ function parsePolicyMessage(raw) {
   return {
     timestamp,
     slot,
-    zone: [x, y],
+    zone: [zRow, zCol],
     heatmap,
     plays,
     winProb,

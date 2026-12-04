@@ -123,10 +123,11 @@ function paint(ctx, w, h, frame) {
     }
   }
 
+  // zone is canonical [row 0..7, col 0..11]; drawRank/drawChosen take (col -> x, row -> y).
   frame.plays.forEach((play, i) => {
-    drawRank(ctx, play.zone[0], play.zone[1], cw, ch, String(i + 1));
+    drawRank(ctx, play.zone[1], play.zone[0], cw, ch, String(i + 1));
   });
-  drawChosen(ctx, frame.zone[0], frame.zone[1], cw, ch);
+  drawChosen(ctx, frame.zone[1], frame.zone[0], cw, ch);
 }
 
 function drawCanvas(canvas, frame) {
@@ -192,7 +193,7 @@ export function Arena({ frame, source }) {
         </div>
         <span>
           {frame
-            ? `Chosen ${slotName(frame.slot)} · zone ${Math.round(frame.zone[0])}, ${Math.round(frame.zone[1])}`
+            ? `Chosen ${slotName(frame.slot)} · r${Math.round(frame.zone[0])}, c${Math.round(frame.zone[1])}`
             : "No frame yet"}
         </span>
       </div>

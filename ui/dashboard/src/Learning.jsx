@@ -131,6 +131,7 @@ function Clip({ title, src }) {
 
 export function Learning() {
   const [runs, setRuns] = useState(null);
+  const [isPlaceholder, setIsPlaceholder] = useState(true);
   const [error, setError] = useState("");
   const [smoothing, setSmoothing] = useState(0.6);
 
@@ -145,7 +146,10 @@ export function Learning() {
         if (dead) return;
         const next = normalize(data);
         if (!next) setError("Metrics file has no runs.");
-        else setRuns(next);
+        else {
+          setIsPlaceholder(data.is_real_run !== true);
+          setRuns(next);
+        }
       })
       .catch(() => {
         if (!dead) setError("Could not read the metrics file.");
@@ -161,10 +165,12 @@ export function Learning() {
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const next = normalize(JSON.parse(String(reader.result)));
+        const parsed = JSON.parse(String(reader.result));
+        const next = normalize(parsed);
         if (!next) setError("That file has no loss, reward, and win_rate runs.");
         else {
           setError("");
+          setIsPlaceholder(parsed.is_real_run !== true);
           setRuns(next);
         }
       } catch {
@@ -210,6 +216,21 @@ export function Learning() {
           </ul>
         ) : null}
       </div>
+      {isPlaceholder && runs ? (
+        <p
+          className="note"
+          style={{
+            background: "rgba(217, 119, 6, 0.16)",
+            border: "1px solid #d97706",
+            color: "#fde68a",
+            padding: "8px 12px",
+            borderRadius: "6px",
+            fontWeight: 600,
+          }}
+        >
+          DEMO PLACEHOLDER DATA: replace public/learning/metrics.json with real W&amp;B export (set "is_real_run": true) before judging.
+        </p>
+      ) : null}
       {error ? <p className="note">{error}</p> : null}
       {runs ? (
         <div className="charts">

@@ -16,10 +16,11 @@ __all__ = [
 
 
 class Action:
-    """Schema action: card slot 0..4 and tactical zone [x, y].
+    """Schema action: card slot 0..4 and tactical zone [row, col].
 
     Slot 0 is wait. Slots 1..4 are hand slots 0..3.
-    x is the column, 0..11. y is the row, 0..7, with row 0 at the enemy end.
+    row is 0..7 (row 0 at enemy end, row 7 at ally king). col is 0..11.
+    Matches contracts/validators.py, heatmap_8x12[row][col], and vision/adb_executor.py.
     """
 
     @staticmethod
@@ -108,14 +109,15 @@ class ScriptedOpponent:
     @staticmethod
     def troop_zones(spatial: np.ndarray) -> tuple:
         # A tactical tile covers two spatial rows. Both must be open for a troop.
+        # Canonical order: (row, col) with row in 0..7, col in 0..11.
         mask = spatial[ScriptedOpponent.MASK_CHANNEL]
         zones = []
-        for y in range(ScriptedOpponent.TACTICAL_ROWS):
-            row0 = y * 2
+        for r in range(ScriptedOpponent.TACTICAL_ROWS):
+            row0 = r * 2
             row1 = row0 + 1
-            for x in range(ScriptedOpponent.TACTICAL_COLS):
-                if mask[row0, x] > 0.0 and mask[row1, x] > 0.0:
-                    zones.append((x, y))
+            for c in range(ScriptedOpponent.TACTICAL_COLS):
+                if mask[row0, c] > 0.0 and mask[row1, c] > 0.0:
+                    zones.append((r, c))
         return tuple(zones)
 
     @staticmethod
@@ -123,9 +125,9 @@ class ScriptedOpponent:
         elixir = ScriptedOpponent.elixir(global_vector)
         troops = ScriptedOpponent.troop_zones(spatial)
         spells = tuple(
-            (x, y)
-            for y in range(ScriptedOpponent.TACTICAL_ROWS)
-            for x in range(ScriptedOpponent.TACTICAL_COLS)
+            (r, c)
+            for r in range(ScriptedOpponent.TACTICAL_ROWS)
+            for c in range(ScriptedOpponent.TACTICAL_COLS)
         )
         plays = []
         for index in range(4):
@@ -144,10 +146,10 @@ class ScriptedOpponent:
 
     @staticmethod
     def closest(zones: tuple, target: tuple[int, int]) -> tuple[int, int]:
-        tx, ty = target
+        tr, tc = target
         return min(
             zones,
-            key=lambda zone: ((zone[0] - tx) ** 2 + (zone[1] - ty) ** 2, zone[1], zone[0]),
+            key=lambda zone: ((zone[0] - tr) ** 2 + (zone[1] - tc) ** 2, zone[0], zone[1]),
         )
 
     @staticmethod
@@ -161,9 +163,9 @@ class ScriptedOpponent:
         heat = window.sum(axis=0)
         if float(heat.max()) <= 0.0:
             return None
-        local_y, local_x = np.unravel_index(int(np.argmax(heat)), heat.shape)
-        spatial_y = int(local_y) + ScriptedOpponent.ALLY_ROW0
-        return int(local_x), spatial_y // 2
+        local_r, local_c = np.unravel_index(int(np.argmax(heat)), heat.shape)
+        spatial_r = int(local_r) + ScriptedOpponent.ALLY_ROW0
+        return spatial_r // 2, int(local_c)
 
 
 class RandomBot(ScriptedOpponent):
@@ -188,7 +190,7 @@ class PassiveBot(ScriptedOpponent):
     """Waits unless a unit is on our half, or elixir is at 9 or more."""
 
     BANK_ELIXIR = 9.0
-    BACK = (5, 7)
+    BACK = (7, 5)
 
     def act(self, observation: dict) -> dict:
         spatial, global_vector = self.decode(observation)
@@ -207,8 +209,8 @@ class PassiveBot(ScriptedOpponent):
 class BridgeSpamBot(ScriptedOpponent):
     """Plays the cheapest legal card on the left bridge."""
 
-    # Left bridge, first row of our half on the 12-wide tactical grid.
-    TARGET = (2, 4)
+    # Left bridge, first row of our half on the 8x12 tactical grid: (row=4, col=2).
+    TARGET = (4, 2)
 
     def act(self, observation: dict) -> dict:
         spatial, global_vector = self.decode(observation)
@@ -223,8 +225,8 @@ class HeavyBeatdownBot(ScriptedOpponent):
     """Banks elixir, then plays a building-targeter at the back."""
 
     BANK_ELIXIR = 9.0
-    # Center of the back rank, our king side.
-    TARGET = (5, 7)
+    # Center of the back rank, our king side: (row=7, col=5).
+    TARGET = (7, 5)
 
     def act(self, observation: dict) -> dict:
         spatial, global_vector = self.decode(observation)

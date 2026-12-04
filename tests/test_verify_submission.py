@@ -398,7 +398,7 @@ class VerifierTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 1)
             self.assertIn("missing checkpoint:", proc.stderr)
-            self.assertIn("stable_release/v4-frozen/model.pt", proc.stderr)
+            self.assertIn("stable_release/v4-frozen/model.pt", proc.stderr.replace("\\", "/"))
             self.assertNotIn("parameter_count:", proc.stdout)
             text = report.read_text(encoding="utf-8")
             self.assertIn("| Random | missing | missing | missing |", text)

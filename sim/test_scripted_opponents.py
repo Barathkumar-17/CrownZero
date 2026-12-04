@@ -70,7 +70,7 @@ class FakeClashEnv(gym.Env):
         self.action_space = gym.spaces.Dict(
             {
                 "action_card_slot": gym.spaces.Discrete(5),
-                "action_zone_xy": gym.spaces.MultiDiscrete([12, 8]),
+                "action_zone_xy": gym.spaces.MultiDiscrete([8, 12]),
             }
         )
         self.observation_space = gym.spaces.Dict(
@@ -103,8 +103,8 @@ class FakeClashEnv(gym.Env):
 
 def action_is_legal(obs, action) -> bool:
     slot = action["action_card_slot"]
-    x, y = action["action_zone_xy"]
-    if slot not in range(5) or x not in range(12) or y not in range(8):
+    r, c = action["action_zone_xy"]
+    if slot not in range(5) or r not in range(8) or c not in range(12):
         return False
     if slot == 0:
         return True
@@ -117,7 +117,7 @@ def action_is_legal(obs, action) -> bool:
         return False
     if card_id not in SPELL_IDS:
         mask = obs["spatial_grid"][13]
-        if not (mask[2 * y, x] > 0.0 and mask[2 * y + 1, x] > 0.0):
+        if not (mask[2 * r, c] > 0.0 and mask[2 * r + 1, c] > 0.0):
             return False
     return True
 
@@ -148,7 +148,7 @@ class OpponentTests(unittest.TestCase):
             slot = action["action_card_slot"]
             seen.add(slot)
             if slot == 1:
-                self.assertEqual(action["action_zone_xy"], [0, 7])
+                self.assertEqual(action["action_zone_xy"], [7, 0])
             self.assertNotIn(slot, (2, 4))
         self.assertEqual(seen, {0, 1, 3})
 
@@ -180,7 +180,7 @@ class OpponentTests(unittest.TestCase):
         full = make_obs(9.0, [(0, 3), (2, 5), (3, 4), (6, 4)])
         self.assertEqual(
             PassiveBot().act(full),
-            {"action_card_slot": 1, "action_zone_xy": [5, 7]},
+            {"action_card_slot": 1, "action_zone_xy": [7, 5]},
         )
 
         # A threat outranks the leak rule. Same board at 9 elixir still answers the unit.
@@ -201,14 +201,14 @@ class OpponentTests(unittest.TestCase):
         board = make_obs(5.0, [(0, 3), (2, 5), (3, 4), (6, 4)])
         self.assertEqual(
             BridgeSpamBot().act(board),
-            {"action_card_slot": 1, "action_zone_xy": [2, 4]},
+            {"action_card_slot": 1, "action_zone_xy": [4, 2]},
         )
         self.assertEqual(BridgeSpamBot().act(board), BridgeSpamBot().act(board))
 
         spell_only = make_obs(3.0, [(7, 3), (2, 5), None, None])
         self.assertEqual(
             BridgeSpamBot().act(spell_only),
-            {"action_card_slot": 1, "action_zone_xy": [2, 4]},
+            {"action_card_slot": 1, "action_zone_xy": [4, 2]},
         )
 
         # Troop wins the tie with a same-cost spell.
@@ -223,7 +223,7 @@ class OpponentTests(unittest.TestCase):
         self.assertEqual(HeavyBeatdownBot().act(make_obs(4.0, hand)), WAIT)
         self.assertEqual(
             HeavyBeatdownBot().act(make_obs(5.0, hand)),
-            {"action_card_slot": 2, "action_zone_xy": [5, 7]},
+            {"action_card_slot": 2, "action_zone_xy": [7, 5]},
         )
         # Giant is legal at 9 elixir too, so it is played instead of the support troop.
         self.assertEqual(
@@ -235,7 +235,7 @@ class OpponentTests(unittest.TestCase):
         self.assertEqual(HeavyBeatdownBot().act(make_obs(6.0, no_giant)), WAIT)
         self.assertEqual(
             HeavyBeatdownBot().act(make_obs(9.0, no_giant)),
-            {"action_card_slot": 2, "action_zone_xy": [5, 7]},
+            {"action_card_slot": 2, "action_zone_xy": [7, 5]},
         )
         spells = [(6, 4), (7, 3), None, None]
         self.assertEqual(HeavyBeatdownBot().act(make_obs(10.0, spells)), WAIT)

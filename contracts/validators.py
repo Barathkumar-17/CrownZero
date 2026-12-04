@@ -111,7 +111,8 @@ class Validators:
 
         nxt = arr[Validators.G_NEXT_CARD : Validators.G_NEXT_CARD + 1]
         Validators._check_integral(nxt, "global_vector[next_card_id]")
-        Validators._check_range(nxt, 0, Validators.NUM_CARDS - 1, "global_vector[next_card_id]")
+        # Allow -1 when live vision sees an unknown/occluded next-card slot (matches vision/state_extractor.py).
+        Validators._check_range(nxt, -1, Validators.NUM_CARDS - 1, "global_vector[next_card_id]")
         Validators._check_range(arr[Validators.G_KING_HP], 0.0, 1.0, "global_vector[tower_hp]")
         return arr
 

@@ -83,7 +83,7 @@ export function Rail({ frame, history }) {
                 <span className="rank">{i + 1}</span>
                 <span className="card-name">{play.card}</span>
                 <span className="zone">
-                  {Math.round(play.zone[0])}, {Math.round(play.zone[1])}
+                  r{Math.round(play.zone[0])}, c{Math.round(play.zone[1])}
                 </span>
                 <span className="prob">{Math.round(play.prob * 100)}%</span>
               </li>
