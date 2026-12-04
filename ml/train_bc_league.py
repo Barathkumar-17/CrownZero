@@ -1,7 +1,7 @@
 """Stage 0 Behavioral Cloning trainer from blank random weights.
 
 CLI compatible with ml/colab/ablation_worker.ipynb:
-    python ml/train_bc.py --config <yaml> --data <dir_or_npz> --out <dir>
+    python ml/train_bc_league.py --config <yaml> --data <dir_or_npz> --out <dir>
 """
 
 from __future__ import annotations
