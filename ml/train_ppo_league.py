@@ -800,6 +800,7 @@ def _ppo_update(
     oomd_state: list[torch.Tensor | None] | None = None,
     card_q_head: CardQHead | None = None,
     card_q_opt: torch.optim.Optimizer | None = None,
+    use_bf16: bool = False,
 ) -> dict[str, float]:
     """Run PPO-family minibatch epochs.
 
@@ -870,10 +871,12 @@ def _ppo_update(
                 and "old_card_logp" in rollout
                 and "old_zone_logp" in rollout
             )
-            ev = _evaluate_factored_actions(
-                model, sp_b, gv_b, cm_b, tm_b, ca_b, za_b,
-                use_legal_masks=use_legal_masks, spell_mask=spell_b, need_ctx=use_pact,
-            )
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=(use_bf16 and device.type == "cuda")):
+                ev = _evaluate_factored_actions(
+                    model, sp_b, gv_b, cm_b, tm_b, ca_b, za_b,
+                    use_legal_masks=use_legal_masks, spell_mask=spell_b, need_ctx=use_pact,
+                )
+            ev = {k: (v.float() if torch.is_tensor(v) and v.is_floating_point() else v) for k, v in ev.items()}
             hc = has_choice_all[idx].to(ev["logp"].dtype)
             log_ratio = ev["logp"] - rollout["old_logp"][idx]
             ratio = torch.exp(log_ratio)
@@ -1671,9 +1674,12 @@ def train_ppo_league(
     oomd_coef = float(config.get("oomd_coef", 0.0))
     use_prefix_adv = bool(config.get("use_prefix_adv", False))
     use_compile = bool(config.get("use_compile", False))
+    use_bf16 = bool(config.get("use_bf16", False)) and device.type == "cuda"
     num_workers = max(1, int(config.get("num_workers", 1)))
     l2_init_coef = float(config.get("l2_init_coef", 1e-4))
     critic_warmup_requested = int(config.get("critic_warmup_updates", 10))
+    if device.type == "cuda":
+        torch.set_float32_matmul_precision("high")
 
     use_legal_masks = bool(config.get("use_legal_masks", True))
     use_domain_rand = bool(config.get("use_domain_rand", False))
@@ -1703,7 +1709,10 @@ def train_ppo_league(
 
     # L2-Init regenerative regularisation target theta_0.
     theta0 = snapshot_params(model) if l2_init_coef > 0.0 else None
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, betas=(0.9, 0.99), eps=1e-5, weight_decay=0.0)
+    opt_kwargs: dict[str, Any] = {"lr": lr, "betas": (0.9, 0.99), "eps": 1e-5, "weight_decay": 0.0}
+    if device.type == "cuda" and use_compile:
+        opt_kwargs["capturable"] = True
+    optimizer = torch.optim.AdamW(model.parameters(), **opt_kwargs)
     card_q_head: CardQHead | None = (
         CardQHead(hidden_dim=model.hidden_dim).to(device) if use_prefix_adv else None
     )
@@ -1897,6 +1906,7 @@ def train_ppo_league(
                     oomd_state=oomd_state if stage == 3 else None,
                     card_q_head=card_q_head,
                     card_q_opt=card_q_opt,
+                    use_bf16=use_bf16,
                 )
                 last_loss = ppo_stats["loss"]
                 last_stats = ppo_stats

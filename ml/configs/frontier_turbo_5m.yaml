@@ -37,6 +37,7 @@ magnet_tau: 0.005
 oomd_coef: 0.5
 use_prefix_adv: true
 use_compile: true
+use_bf16: true
 l2_init_coef: 0.0001
 use_mirror_aug: true
 mirror_coef: 0.1
