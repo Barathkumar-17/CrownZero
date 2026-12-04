@@ -17,7 +17,7 @@ This document tracks engineering completion across Slices 0 through 6 of `AGENT_
 ## Detailed slice checklist
 
 ### Slice 0: Contracts and infrastructure (Hours 0 to 2)
-- `contracts/state_schema.json` (v1.0.0) freezes the `[14, 16, 12]` spatial grid, `[56, 16, 12]` 4-frame stack, `[20]` `global_vector`, 5-slot card head, 96-zone tactical head, auxiliary heads, and WebSocket runtime envelopes.
+- `contracts/state_schema.json` (now v1.1.0; the league stack and `stable_release/v4-frozen/` were built against v1.0.0) freezes the `[14, 16, 12]` spatial grid, `[56, 16, 12]` 4-frame stack, `[20]` `global_vector`, 5-slot card head, 96-zone tactical head, auxiliary heads, and WebSocket runtime envelopes.
 - `contracts/frame_validators.py` and `contracts/test_frame_validators.py` enforce shape, finiteness, range, binary mask, and elixir-cost legality checks with zero silent coercion.
 - `audit/verify_submission.py` and `tests/test_verify_submission.py` enforce the 10,000,000 parameter ceiling, AST heuristic/API/pretrained scans, 500-pass CPU p95 budget (`< 15 ms`), 60-second blank-weight training check, and W&B report generation.
 
@@ -43,6 +43,7 @@ This document tracks engineering completion across Slices 0 through 6 of `AGENT_
 ### Slice 4: Sim-to-real calibration and hard freeze (Hours 16 to 18)
 - `ml/finetune_live.py` calibrates a trained `.pt` checkpoint on real `states.npz` USB captures from `vision/state_extractor.py`.
 - `scripts/freeze_release.py` writes an immutable snapshot under `stable_release/<tag>/` containing `model.pt`, `config.yaml`, `state_schema.json`, and `manifest.json` (git SHA, SHA-256 checksums, UTC timestamp, and parameter count), refusing overwrites without `--force`.
+- `stable_release/v4-frozen/` currently holds the checkpoint from the fast ablation run: a quick test run of 256 logged steps per ablation (configs set `total_steps: 500000`), not a trained policy.
 - Remaining live task: record 10 USB phone matches, run `ml/finetune_live.py`, and freeze `stable_release/v4-frozen/`.
 
 ### Slice 5: Endurance stress test and audit gate (Hours 18 to 22)
