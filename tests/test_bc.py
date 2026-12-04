@@ -52,3 +52,37 @@ def test_bc_one_epoch_end_to_end(tmp_path):
             assert math.isfinite(float(v)), k
     assert list(run_dir.glob("ablation0_bc_synth_seed0_*M.pt"))
     assert list(run_dir.glob("ablation0_bc_synth_seed0_*M.json"))
+
+
+def _one_play_match(tmp_path, hand_id, zone):
+    """1-frame match: slot 0 holds deck card hand_id and is played at zone; troop mask = rows 4..7."""
+    f = make_synthetic(1, 1, seed=0, out_dir=tmp_path)[0]
+    a = dict(np.load(f))
+    a["global_vec"][0, 4:8] = [hand_id, 0, 1, 2]
+    a["card_label"][:] = 1
+    a["card_mask"][:] = True
+    a["zone_label"][:] = zone
+    a["zone_mask"][:] = False
+    a["zone_mask"][0, 48:] = True  # tactical rows 4..7
+    p = tmp_path / f"play_{hand_id}_{zone}.npz"
+    np.savez(p, **a)
+    return p
+
+
+def test_spell_may_target_any_zone(tmp_path):
+    from contracts.validators import SPELL_IDS
+
+    spell = min(SPELL_IDS)
+    arrays = validate_npz(_one_play_match(tmp_path, spell, zone=5))  # enemy side, troop-illegal
+    zm = arrays["zone_mask"]
+    assert zm.shape == (1, 5, 96)
+    assert zm[0, 1].all()  # spell slot: every zone
+    assert zm[0, 2].sum() == 48  # troop slots: troop mask only
+
+
+def test_troop_outside_mask_rejected(tmp_path):
+    from contracts.validators import SPELL_IDS
+
+    troop = min(set(range(8)) - SPELL_IDS)
+    with pytest.raises(DataFormatError, match=r"'zone_label'.*illegal"):
+        validate_npz(_one_play_match(tmp_path, troop, zone=5))

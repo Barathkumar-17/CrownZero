@@ -20,11 +20,30 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import torch  # noqa: E402
+from torch import Tensor, nn  # noqa: E402
 
 from ml.masks import MASK_VALUE, WAIT_INDEX  # noqa: E402
 from ml.model import DEFAULT_CONFIG, SpatialPolicyNet, build_model, count_params, load_config  # noqa: E402
 
 OUTPUT_NAMES = ["card_logits", "zone_logits", "win_logit", "enemy_elixir"]
+# The net predicts enemy elixir / 10 (DATA_FORMAT.md); serve/policy_server.py reads elixir units.
+ELIXIR_SCALE = 10.0
+
+
+class ServedPolicy(nn.Module):
+    """The module that gets exported: what serve/policy_server.py loads.
+
+    Returns a dict keyed by OUTPUT_NAMES, with enemy_elixir in elixir units (0..10).
+    """
+
+    def __init__(self, net: SpatialPolicyNet) -> None:
+        super().__init__()
+        self.net = net
+        self.elixir_scale: float = ELIXIR_SCALE
+
+    def forward(self, spatial: Tensor, global_vec: Tensor) -> Dict[str, Tensor]:
+        card, zone, win, elix = self.net(spatial, global_vec)
+        return {"card_logits": card, "zone_logits": zone, "win_logit": win, "enemy_elixir": elix * self.elixir_scale}
 
 
 def _git_commit() -> str:
@@ -43,12 +62,12 @@ def _example_inputs(m: Dict[str, Any], batch: int = 1, seed: int = 1234):
     return spatial, global_vec
 
 
-def to_torchscript(model: SpatialPolicyNet, example) -> tuple[torch.jit.ScriptModule, str]:
+def to_torchscript(model: nn.Module, example) -> tuple[torch.jit.ScriptModule, str]:
     try:
         return torch.jit.script(model), "script"
     except Exception as e:  # noqa: BLE001
         print(f"torch.jit.script failed ({type(e).__name__}: {e}); falling back to trace on forward")
-        return torch.jit.trace(model, example), "trace"
+        return torch.jit.trace(model, example, strict=False), "trace"
 
 
 def time_forward(module, example, runs: int = 100, warmup: int = 20) -> float:
@@ -83,8 +102,9 @@ def export(
     stem = f"{tag}_{n_params / 1e6:.2f}M"
     pt_path, json_path = out_dir / f"{stem}.pt", out_dir / f"{stem}.json"
 
+    served = ServedPolicy(model).eval()
     example = _example_inputs(m)
-    ts, method = to_torchscript(model, example)
+    ts, method = to_torchscript(served, example)
     print(f"export method: {method}")
     ts.save(str(pt_path))
 
@@ -92,7 +112,7 @@ def export(
     loaded = torch.jit.load(str(pt_path), map_location="cpu")
     loaded.eval()
     with torch.no_grad():
-        eager = model(*example)
+        eager = served(*example)
         got = loaded(*example)
     expected_shapes = [
         (1, m["num_cards"]),
@@ -100,7 +120,9 @@ def export(
         (1, 1),
         (1, 1),
     ]
-    for name, e, g, shp in zip(OUTPUT_NAMES, eager, got, expected_shapes):
+    assert isinstance(got, dict) and list(got) == OUTPUT_NAMES, f"outputs {type(got).__name__}, expected dict {OUTPUT_NAMES}"
+    for name, shp in zip(OUTPUT_NAMES, expected_shapes):
+        e, g = eager[name], got[name]
         assert tuple(g.shape) == shp, f"{name}: shape {tuple(g.shape)} != {shp}"
         assert g.dtype == torch.float32, f"{name}: dtype {g.dtype}"
         torch.testing.assert_close(g, e, atol=1e-5, rtol=0, msg=f"{name}: loaded != eager")
@@ -124,6 +146,8 @@ def export(
         "outputs": [
             {"name": n, "shape": ["B"] + list(s[1:])} for n, s in zip(OUTPUT_NAMES, expected_shapes)
         ],
+        "output_type": "dict",
+        "enemy_elixir_units": "elixir, 0..10 (net output x 10)",
         "card_index_convention": {str(WAIT_INDEX): "wait / no-op", "1..4": "hand slots 0..3"},
         "mask_value": MASK_VALUE,
         "masks_applied_in_model": False,

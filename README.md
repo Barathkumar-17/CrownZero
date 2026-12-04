@@ -10,7 +10,7 @@ uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requi
 .venv/bin/python export/count_params.py
 ```
 
-- `configs/base.yaml`: every shape, seed and param limit.
+- `ml/configs/base.yaml`: every shape, seed and param limit.
 - `ml/model.py`: `SpatialPolicyNet`. `forward(spatial[B,56,16,12], global_vec[B,20])` returns
   `(card_logits[B,5], zone_logits[B,5,96], win_logit[B,1], enemy_elixir[B,1])`. Card index 0 = wait, 1..4 = hand slots (per `contracts/state_schema.json`).
   `forward_core(..., h)` carries the GRU state.

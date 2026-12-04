@@ -16,19 +16,23 @@ Needs torch 2.15.0+cpu (see `requirements.txt`). `torch.jit.load` prints a depre
 ## Signature
 
 ```python
-card_logits, zone_logits, win_logit, enemy_elixir = policy(spatial, global_vec)
+out = policy(spatial, global_vec)   # dict
+card_logits, zone_logits = out["card_logits"], out["zone_logits"]
+win_logit, enemy_elixir = out["win_logit"], out["enemy_elixir"]
 ```
+
+This is the interface `serve/policy_server.py` loads.
 
 | | name | shape | dtype |
 |---|---|---|---|
 | in | `spatial` | `[B, 56, 16, 12]` | float32 |
 | in | `global_vec` | `[B, 20]` | float32 |
-| out 0 | `card_logits` | `[B, 5]` | float32 |
-| out 1 | `zone_logits` | `[B, 5, 96]` | float32 |
-| out 2 | `win_logit` | `[B, 1]` | float32 (apply `sigmoid` for win probability) |
-| out 3 | `enemy_elixir` | `[B, 1]` | float32 (same normalisation as `global_vec[0]`, elixir / 10) |
+| out | `card_logits` | `[B, 5]` | float32 |
+| out | `zone_logits` | `[B, 5, 96]` | float32 |
+| out | `win_logit` | `[B, 1]` | float32 (apply `sigmoid` for win probability) |
+| out | `enemy_elixir` | `[B, 1]` | float32, in **elixir units (0..10)**. The net is trained on elixir / 10 and the export multiplies by 10. |
 
-The outputs come back as a tuple, always in this order.
+The outputs come back as a `Dict[str, Tensor]` with exactly these four keys.
 
 ## Inputs
 
@@ -50,7 +54,7 @@ The model does **not** apply legality masks. The caller applies them with `ml/ma
 from ml.masks import WAIT_INDEX, apply_masks, build_card_mask
 
 card_mask = build_card_mask(hand_present, card_costs, elixir)   # [B,5] bool, wait always legal
-card_l, zone_l = apply_masks(card_logits, zone_logits, card_mask, zone_mask)  # zone_mask [B,96] or [B,5,96]
+card_l, zone_l = apply_masks(out["card_logits"], out["zone_logits"], card_mask, zone_mask)  # zone_mask [B,5,96]: spell rows all True
 card = int(card_l[0].argmax())          # or sample from softmax
 if card != WAIT_INDEX:
     zone = int(zone_l[0, card].argmax())  # zone row of the CHOSEN card, 0..95 on the 8x12 tactical grid
