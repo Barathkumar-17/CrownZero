@@ -1,6 +1,6 @@
 # Project status
 
-This document tracks engineering completion across Slices 0 through 6 of `AGENT_MASTER_SPEC.md` on branch `feat/integrate-slice1-verified`.
+This document tracks engineering completion across Slices 0 through 6 of `docs/AGENT_MASTER_SPEC.md`. It is kept on the `dev` branch.
 
 ## Summary by slice
 
