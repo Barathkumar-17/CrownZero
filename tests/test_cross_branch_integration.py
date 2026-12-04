@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -67,12 +68,12 @@ def test_ui_mock_ws_frame_passes_strict_validators():
         assert 0 <= r < 8 and 0 <= c < 12
 
 
-@pytest.mark.skip(reason="ui/dashboard/src/feed.js does not export parsePolicyMessage; useFeed() reads the wrapped envelope directly")
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
 def test_dashboard_feed_js_parses_both_wrapped_and_unwrapped_envelopes():
     wrapped = MockStatePublisher.message(index=5, seed=2)
     unwrapped = frame_at(2.5)
     node_script = (
-        "import { parsePolicyMessage } from './ui/dashboard/src/feed.js';"
+        "import { parsePolicyMessage } from './ui/dashboard/src/parse.js';"
         "const [wRaw, uRaw] = JSON.parse(process.argv[1]);"
         "const w = parsePolicyMessage(wRaw);"
         "const u = parsePolicyMessage(uRaw);"
