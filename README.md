@@ -314,7 +314,6 @@ Record a match for training (states, frames and finger taps):
 .venv/bin/python ml/train_ppo.py --config ml/configs/ppo.yaml --export-dir checkpoints --export-tag v1-ppo-s1
 .venv/bin/python ml/train_ppo.py --config ml/configs/ppo.yaml --resume runs/<run>/last.pt   # continue a run
 .venv/bin/python ml/train_bc.py --config ml/configs/ablation_bc_default.yaml --data <league.npz> --out runs/bc --epochs 1 --no-wandb --device cpu   # league BC smoke test; <league.npz> from scripts/prepare_recordings.py or scripts/run_all_ablations.py -> runs/bc/best_bc.pt
-.venv/bin/python export/export_ts.py --ckpt runs/<run>/best.pt --tag bc-<run>   # export trained weights -> checkpoints/
 ```
 
 `train_ppo.py` writes `runs/<run>/` (config, `metrics.csv`, `last.pt` to resume) and exports three files: `<tag>_<params>M.pt` (TorchScript, for the policy server), its `.json` sidecar (training settings and win rates against each scripted bot, next to a blank-weight baseline), and `<tag>_<params>M_state_dict.pt` (for `audit/verify_submission.py --checkpoint`).
