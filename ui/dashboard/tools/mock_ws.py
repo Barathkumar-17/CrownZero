@@ -51,7 +51,7 @@ def handshake(conn):
                 key = line.split(":", 1)[1].strip()
         if not key:
             return False
-        accept = base64.b64encode(hashlib.sha1((key + GUID).encode("ascii")).digest()).decode("ascii")
+        accept = base64.b64encode(hashlib.sha1((key + GUID).encode("ascii"), usedforsecurity=False).digest()).decode("ascii")
         conn.sendall(
             (
                 "HTTP/1.1 101 Switching Protocols\r\n"
