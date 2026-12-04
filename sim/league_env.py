@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -17,6 +18,7 @@ import gymnasium as gym
 import numpy as np
 
 from contracts.frame_validators import StateFrame, Validators
+from sim.fast_sim import run_substeps_fast
 from sim.league_domain_rand import DomainRandomizationWrapper
 from sim.league_opponents import PassiveBot
 
@@ -742,40 +744,40 @@ class ClashRoyaleEnv(gym.Env):
                             self._damage_tower(t, t_dmg)
             self._spells = remaining_spells
 
-        # 3-4. Towers fire and units target / move / attack on the fine sub-step grid.
-        by_uid = {u.uid: u for u in units}
-        for _ in range(SUBSTEPS):
-            self._substep(units, by_uid)
+        # 3-5. Towers fire, units target / move / attack (4x sub-steps), and soft separation.
+        if not run_substeps_fast(units, players):
+            by_uid = {u.uid: u for u in units}
+            for _ in range(SUBSTEPS):
+                self._substep(units, by_uid)
 
-        # 5. Soft separation between overlapping units on the same layer (ground/air).
-        n_units = len(units)
-        if n_units > 1:
-            for i in range(n_units):
-                ui = units[i]
-                if ui.hp <= 0.0:
-                    continue
-                for j in range(i + 1, n_units):
-                    uj = units[j]
-                    if uj.hp <= 0.0 or ui.spec.flying != uj.spec.flying:
+            n_units = len(units)
+            if n_units > 1:
+                for i in range(n_units):
+                    ui = units[i]
+                    if ui.hp <= 0.0:
                         continue
-                    dy = uj.y - ui.y
-                    dx = uj.x - ui.x
-                    d2 = dy * dy + dx * dx
-                    if d2 < 0.12:
-                        if d2 < 1e-6:
-                            dy, dx, dist = 0.0, 0.1, 0.1
-                        else:
-                            dist = math.sqrt(d2)
-                        push = 0.08 * (0.35 - dist) / dist
-                        ny = dy * push
-                        nx = dx * push
-                        # Do not push ground units into non-bridge river water.
-                        ui.x = min(11.8, max(0.2, ui.x - nx))
-                        uj.x = min(11.8, max(0.2, uj.x + nx))
-                        if ui.spec.flying or abs(ui.y - RIVER_Y) > 0.35:
-                            ui.y = min(15.8, max(0.2, ui.y - ny))
-                        if uj.spec.flying or abs(uj.y - RIVER_Y) > 0.35:
-                            uj.y = min(15.8, max(0.2, uj.y + ny))
+                    for j in range(i + 1, n_units):
+                        uj = units[j]
+                        if uj.hp <= 0.0 or ui.spec.flying != uj.spec.flying:
+                            continue
+                        dy = uj.y - ui.y
+                        dx = uj.x - ui.x
+                        d2 = dy * dy + dx * dx
+                        if d2 < 0.12:
+                            if d2 < 1e-6:
+                                dy, dx, dist = 0.0, 0.1, 0.1
+                            else:
+                                dist = math.sqrt(d2)
+                            push = 0.08 * (0.35 - dist) / dist
+                            ny = dy * push
+                            nx = dx * push
+                            # Do not push ground units into non-bridge river water.
+                            ui.x = min(11.8, max(0.2, ui.x - nx))
+                            uj.x = min(11.8, max(0.2, uj.x + nx))
+                            if ui.spec.flying or abs(ui.y - RIVER_Y) > 0.35:
+                                ui.y = min(15.8, max(0.2, ui.y - ny))
+                            if uj.spec.flying or abs(uj.y - RIVER_Y) > 0.35:
+                                uj.y = min(15.8, max(0.2, uj.y + ny))
 
         # 6. Collect dead units and compute realized elixir trades.
         killed_enemy_elixir = spell_enemy_cost
@@ -1292,12 +1294,17 @@ class VectorizedClashEnv:
         auto_reset: bool = True,
         use_pbrs: bool = True,
         pbrs_gamma: float = 0.995,
+        num_workers: int = 1,
     ) -> None:
         if num_envs < 1:
             raise ValueError(f"num_envs must be >= 1, got {num_envs}")
         self.num_envs = int(num_envs)
         self.auto_reset = bool(auto_reset)
         self._domain_rand = bool(domain_rand)
+        self._num_workers = max(1, min(int(num_workers), self.num_envs))
+        self._pool: ThreadPoolExecutor | None = (
+            ThreadPoolExecutor(max_workers=self._num_workers) if self._num_workers > 1 else None
+        )
 
         self._base_envs: list[ClashRoyaleEnv] = []
         self.envs: list[gym.Env] = []
@@ -1360,25 +1367,29 @@ class VectorizedClashEnv:
             infos.append(info)
         return self._pack_obs(), infos
 
+    def _step_one(self, idx: int, act: dict[str, Any]) -> dict[str, Any]:
+        env = self.envs[idx]
+        obs, reward, terminated, truncated, info = env.step(act)
+        self._rewards_batch[idx] = reward
+        self._terminateds_batch[idx] = terminated
+        self._truncateds_batch[idx] = truncated
+        if (terminated or truncated) and self.auto_reset:
+            info["final_observation"] = obs
+            info["final_info"] = dict(info)
+            obs, reset_info = env.reset()
+            # Top-level label refers to the (post-reset) observation returned for this slot.
+            info["opp_hand_multihot"] = reset_info["opp_hand_multihot"]
+        self._write_obs(idx, obs)
+        return info
+
     def step(
         self, actions: list[dict[str, Any]] | dict[str, Any]
     ) -> tuple[dict[str, np.ndarray], np.ndarray, np.ndarray, np.ndarray, list[dict[str, Any]]]:
         action_list = self._normalize_actions(actions)
-        infos: list[dict[str, Any]] = []
-
-        for i, (env, act) in enumerate(zip(self.envs, action_list)):
-            obs, reward, terminated, truncated, info = env.step(act)
-            self._rewards_batch[i] = reward
-            self._terminateds_batch[i] = terminated
-            self._truncateds_batch[i] = truncated
-            if (terminated or truncated) and self.auto_reset:
-                info["final_observation"] = obs
-                info["final_info"] = dict(info)
-                obs, reset_info = env.reset()
-                # Top-level label refers to the (post-reset) observation returned for this slot.
-                info["opp_hand_multihot"] = reset_info["opp_hand_multihot"]
-            self._write_obs(i, obs)
-            infos.append(info)
+        if self._pool is not None:
+            infos = list(self._pool.map(self._step_one, range(self.num_envs), action_list))
+        else:
+            infos = [self._step_one(i, act) for i, act in enumerate(action_list)]
 
         return (
             self._pack_obs(),
@@ -1393,6 +1404,9 @@ class VectorizedClashEnv:
         return np.asarray([b._opp_hand_multihot() for b in self._base_envs], dtype=np.float32)
 
     def close(self) -> None:
+        if self._pool is not None:
+            self._pool.shutdown(wait=True)
+            self._pool = None
         for env in self.envs:
             env.close()
 

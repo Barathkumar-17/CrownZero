@@ -27,3 +27,4 @@ data/dataset_store/yt_frames/*
 # training outputs (audit/logs/ stays tracked: /logs/ above is anchored to the root)
 runs/
 wandb/
+sim/_fast_c_sim.*

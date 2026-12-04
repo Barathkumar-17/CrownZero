@@ -58,11 +58,16 @@ from ml.league_model import (
 )
 
 
+def _unwrap_model(model: torch.nn.Module) -> torch.nn.Module:
+    """Return the underlying module if wrapped by torch.compile."""
+    return getattr(model, "_orig_mod", model)
+
+
 def atomic_save_state_dict(model: torch.nn.Module, dst: Path) -> None:
     """Atomically write a pure model state_dict (.pt)."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_suffix(dst.suffix + ".tmp")
-    torch.save(model.state_dict(), tmp)
+    torch.save(_unwrap_model(model).state_dict(), tmp)
     os.replace(tmp, dst)
 
 
@@ -308,7 +313,7 @@ def mirror_batch(
 # Losses: SPO / dual-clip / clip surrogates, masked KL, HL-Gauss critics, L2-Init.
 # ---------------------------------------------------------------------------
 
-POLICY_LOSS_TYPES = ("spo", "dual_clip", "clip")
+POLICY_LOSS_TYPES = ("spo", "cispo", "dual_clip", "clip")
 
 
 def policy_loss_per_sample(
@@ -323,6 +328,9 @@ def policy_loss_per_sample(
 
     - ``spo`` (Xie et al., ICML 2024 Simple Policy Optimization):
       ``-(r*A - |A| / (2*eps) * (r - 1)^2)``.
+    - ``cispo`` (MiniMax-M1 2025 + DAPO asymmetric clip-higher ``[1 - eps, 1 + eps_high]``):
+      ``-(sg(clip(r, 1 - eps, 1 + eps_high)) * A * log(r))``, preserving exact advantage sign
+      on every sample without SPO's sign-flip when ``r > 1 + eps``.
     - ``dual_clip`` (DAPO clip-higher ``[1 - eps, 1 + 0.28]`` + Ye et al. AAAI 2020 dual clip):
       for ``A < 0`` the objective is floored at ``c * A`` with ``c = 3``.
     - ``clip``: vanilla PPO clipped surrogate.
@@ -330,6 +338,9 @@ def policy_loss_per_sample(
     kind = str(loss_type).strip().lower()
     if kind == "spo":
         return -(ratio * adv - (adv.abs() / (2.0 * clip_eps)) * (ratio - 1.0) ** 2)
+    if kind == "cispo":
+        is_weight = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps_high).detach()
+        return -(is_weight * adv * torch.log(ratio.clamp_min(1e-8)))
     if kind == "dual_clip":
         clipped = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps_high)
         obj = torch.min(ratio * adv, clipped * adv)
@@ -339,6 +350,47 @@ def policy_loss_per_sample(
         clipped = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps)
         return -torch.min(ratio * adv, clipped * adv)
     raise ValueError(f"Unknown policy_loss_type {loss_type!r}; expected one of {POLICY_LOSS_TYPES}")
+
+
+class CardQHead(torch.nn.Module):
+    """Training-only prefix critic Q(s, a_card) for PACT factored (card -> zone) advantages.
+
+    Never stored in ClashRoyaleNet.state_dict(), so deployment checkpoints stay unchanged.
+    """
+
+    def __init__(self, hidden_dim: int, num_card_choices: int = 5) -> None:
+        super().__init__()
+        self.net = torch.nn.Sequential(
+            torch.nn.Linear(hidden_dim, 64),
+            torch.nn.SiLU(),
+            torch.nn.Linear(64, num_card_choices),
+        )
+
+    def forward(self, ctx: torch.Tensor) -> torch.Tensor:
+        return self.net(ctx)
+
+
+@torch.no_grad()
+def apply_oomd_(
+    model: torch.nn.Module,
+    prev_grads: list[torch.Tensor | None],
+    oomd_coef: float,
+) -> None:
+    """Optimistic Online Mirror Descent gradient step: ``g <- g + c * (g - g_prev)`` (Cai et al., NeurIPS 2024)."""
+    if oomd_coef <= 0.0:
+        return
+    params = list(model.parameters())
+    if len(prev_grads) != len(params):
+        prev_grads.clear()
+        prev_grads.extend([None] * len(params))
+    for i, p in enumerate(params):
+        if p.grad is None:
+            continue
+        g_cur = p.grad.detach().clone()
+        g_prev = prev_grads[i]
+        if g_prev is not None and g_prev.shape == g_cur.shape:
+            p.grad.add_(g_cur - g_prev, alpha=oomd_coef)
+        prev_grads[i] = g_cur
 
 
 def kl_from_logits(p_logits: torch.Tensor, q_logits: torch.Tensor) -> torch.Tensor:
@@ -584,6 +636,8 @@ def _sample_factored_actions(
         "card_action": card_action,
         "zone_action": zone_action,
         "logp": joint_logp,
+        "card_logp": card_logp,
+        "zone_logp": zone_logp,
         "value": critic["value"],
         "value_short": critic["value_short"],
         "value_long": critic["value_long"],
@@ -627,11 +681,45 @@ def _evaluate_factored_actions(
     zone_action: torch.Tensor,
     use_legal_masks: bool = True,
     spell_mask: torch.Tensor | None = None,
+    need_ctx: bool = False,
 ) -> dict[str, torch.Tensor]:
     """Re-evaluate stored actions under the current policy for the PPO loss + aux heads."""
-    card_logits, zone_logits, out = _masked_policy_logits(
-        model, spatial, global_vec, card_mask, tile_mask, card_action, use_legal_masks, spell_mask
-    )
+    ctx_tensor: torch.Tensor | None = None
+    if need_ctx and hasattr(model, "encode"):
+        encoded = model.encode(spatial, global_vec)
+        ctx_tensor = encoded["ctx"]
+        assert ctx_tensor is not None
+        raw_card = encoded["card_logits"]
+        assert raw_card is not None
+        raw_zone = model.decode_zone_logits(encoded, card_choice=card_action)
+        out: dict[str, torch.Tensor] = {
+            "card_logits": raw_card,
+            "zone_logits": raw_zone,
+            "win_logit": model.win_head(ctx_tensor),
+            "enemy_elixir": 10.0 * torch.sigmoid(model.enemy_elixir_head(ctx_tensor)),
+        }
+        if getattr(model, "opp_hand_belief_head", None) is not None:
+            out["opp_hand_logits"] = model.opp_hand_belief_head(ctx_tensor)
+        critic = _critic_outputs(model, ctx_tensor)
+        out["value"] = critic["value"]
+        for key in ("value_short_logits", "value_long_logits"):
+            if key in critic:
+                out[key] = critic[key]
+        card_logits, zone_logits = raw_card, raw_zone
+        if use_legal_masks:
+            if spell_mask is None:
+                spell_mask = _spell_mask_for_slots(global_vec, card_action)
+            card_logits, zone_logits = apply_legal_masks(
+                card_logits,
+                zone_logits,
+                legal_card_mask=card_mask,
+                legal_tile_mask=tile_mask,
+                is_spell_mask=spell_mask,
+            )
+    else:
+        card_logits, zone_logits, out = _masked_policy_logits(
+            model, spatial, global_vec, card_mask, tile_mask, card_action, use_legal_masks, spell_mask
+        )
     card_dist = torch.distributions.Categorical(logits=card_logits)
     zone_dist = torch.distributions.Categorical(logits=zone_logits)
 
@@ -643,6 +731,8 @@ def _evaluate_factored_actions(
 
     result = {
         "logp": card_logp + is_play * zone_logp,
+        "card_logp": card_logp,
+        "zone_logp": zone_logp,
         "entropy": card_ent + is_play * zone_ent,
         "card_entropy": card_ent,
         "zone_entropy": zone_ent,
@@ -653,6 +743,8 @@ def _evaluate_factored_actions(
         "win_logit": out["win_logit"].reshape(-1),
         "enemy_elixir": out["enemy_elixir"].reshape(-1),
     }
+    if ctx_tensor is not None:
+        result["ctx"] = ctx_tensor
     for key in ("value_short_logits", "value_long_logits", "opp_hand_logits"):
         if key in out:
             result[key] = out[key]
@@ -704,13 +796,18 @@ def _ppo_update(
     critic_only: bool = False,
     aux_belief_coef: float = 0.15,
     repo_coef: float = 0.0,
+    oomd_coef: float = 0.0,
+    oomd_state: list[torch.Tensor | None] | None = None,
+    card_q_head: CardQHead | None = None,
+    card_q_opt: torch.optim.Optimizer | None = None,
 ) -> dict[str, float]:
     """Run PPO-family minibatch epochs.
 
-    Frontier additions: SPO / dual-clip surrogates, forced-wait masking of the policy gradient and
-    card entropy, decoupled zone entropy, per-minibatch advantage normalisation, approx-KL early
-    stopping, DrAC/RAD mirror regularisation, annealed kickstarting KL-to-BC, NashPG moving-magnet KL,
-    L2-Init, HL-Gauss dual-gamma critics and a critic-only warmup mode.
+    Frontier additions: SPO / CISPO / dual-clip surrogates, forced-wait masking of the policy gradient
+    and card entropy, decoupled zone entropy, per-minibatch advantage normalisation, approx-KL early
+    stopping, DrAC/RAD mirror regularisation, annealed kickstarting KL-to-BC, NashPG / IMMD magnet KL,
+    OOMD optimistic gradients, PACT prefix-consistent (card -> zone) advantages, L2-Init, HL-Gauss
+    dual-gamma critics and a critic-only warmup mode.
     """
     model.train()
     total_samples = rollout["spatial"].shape[0]
@@ -768,9 +865,14 @@ def _ppo_update(
                 continue
 
             spell_b = _spell_mask_for_slots(gv_b, ca_b) if use_legal_masks else None
+            use_pact = (
+                card_q_head is not None
+                and "old_card_logp" in rollout
+                and "old_zone_logp" in rollout
+            )
             ev = _evaluate_factored_actions(
                 model, sp_b, gv_b, cm_b, tm_b, ca_b, za_b,
-                use_legal_masks=use_legal_masks, spell_mask=spell_b,
+                use_legal_masks=use_legal_masks, spell_mask=spell_b, need_ctx=use_pact,
             )
             hc = has_choice_all[idx].to(ev["logp"].dtype)
             log_ratio = ev["logp"] - rollout["old_logp"][idx]
@@ -785,10 +887,45 @@ def _ppo_update(
             if repo_coef > 0.0:
                 mb_adv = repo_adjust_advantages(mb_adv, rollout["old_logp"][idx], repo_coef, sel)
 
-            pg_per = policy_loss_per_sample(
-                ratio, mb_adv, clip_eps, policy_loss_type, clip_eps_high=clip_eps_high, dual_clip_c=dual_clip_c
-            )
-            pg_loss = _masked_mean(pg_per, hc)
+            if use_pact and "ctx" in ev and card_q_head is not None:
+                # PACT prefix-consistent (card -> zone) credit assignment:
+                # A_card = Q(s, a_card) - V(s) on decision ticks; A_zone = R - Q(s, a_card) on play ticks.
+                with torch.no_grad():
+                    q_all = card_q_head(ev["ctx"].detach())
+                    q_card = q_all.gather(1, ca_b.unsqueeze(1)).squeeze(1)
+                    adv_card = q_card - ev["value"].detach()
+                    adv_zone = ret_b - q_card
+                    if int(sel.sum().item()) > 1:
+                        rc = adv_card[sel]
+                        adv_card = (adv_card - rc.mean()) / (rc.std(unbiased=False) + 1e-8)
+                    play_sel = ev["is_play"] > 0.5
+                    if int(play_sel.sum().item()) > 1:
+                        rz = adv_zone[play_sel]
+                        adv_zone = (adv_zone - rz.mean()) / (rz.std(unbiased=False) + 1e-8)
+                    # Blend 50/50 with GAE advantage on card head so early-training Q noise never stalls card learning.
+                    adv_card = 0.5 * mb_adv + 0.5 * adv_card
+                ratio_card = torch.exp(ev["card_logp"] - rollout["old_card_logp"][idx])
+                ratio_zone = torch.exp(ev["zone_logp"] - rollout["old_zone_logp"][idx])
+                pg_card = _masked_mean(
+                    policy_loss_per_sample(
+                        ratio_card, adv_card, clip_eps, policy_loss_type,
+                        clip_eps_high=clip_eps_high, dual_clip_c=dual_clip_c,
+                    ),
+                    hc,
+                )
+                pg_zone = _masked_mean(
+                    policy_loss_per_sample(
+                        ratio_zone, adv_zone, clip_eps, policy_loss_type,
+                        clip_eps_high=clip_eps_high, dual_clip_c=dual_clip_c,
+                    ),
+                    ev["is_play"],
+                )
+                pg_loss = pg_card + pg_zone
+            else:
+                pg_per = policy_loss_per_sample(
+                    ratio, mb_adv, clip_eps, policy_loss_type, clip_eps_high=clip_eps_high, dual_clip_c=dual_clip_c
+                )
+                pg_loss = _masked_mean(pg_per, hc)
 
             card_ent = _masked_mean(ev["card_entropy"], hc)
             zone_ent = _masked_mean(ev["zone_entropy"], ev["is_play"])
@@ -876,8 +1013,19 @@ def _ppo_update(
 
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
+            if oomd_state is not None and oomd_coef > 0.0:
+                apply_oomd_(model, oomd_state, oomd_coef)
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)
             optimizer.step()
+
+            # PACT actor-before-critic update for the training-only prefix Q(s, a_card) head.
+            if use_pact and "ctx" in ev and card_q_head is not None and card_q_opt is not None:
+                q_pred = card_q_head(ev["ctx"].detach()).gather(1, ca_b.unsqueeze(1)).squeeze(1)
+                q_loss = F.smooth_l1_loss(q_pred, ret_b.detach())
+                card_q_opt.zero_grad(set_to_none=True)
+                q_loss.backward()
+                torch.nn.utils.clip_grad_norm_(card_q_head.parameters(), max_grad_norm)
+                card_q_opt.step()
 
             with torch.no_grad():
                 kl_per = (ratio - 1.0) - log_ratio
@@ -953,6 +1101,8 @@ def _collect_rollout(
     buf_card = np.zeros((rollout_steps, num_envs), dtype=np.int64)
     buf_zone = np.zeros((rollout_steps, num_envs), dtype=np.int64)
     buf_logp = np.zeros((rollout_steps, num_envs), dtype=np.float32)
+    buf_card_logp = np.zeros((rollout_steps, num_envs), dtype=np.float32)
+    buf_zone_logp = np.zeros((rollout_steps, num_envs), dtype=np.float32)
     buf_val_s = np.zeros((rollout_steps, num_envs), dtype=np.float32)
     buf_val_l = np.zeros((rollout_steps, num_envs), dtype=np.float32)
     buf_rew = np.zeros((rollout_steps, num_envs), dtype=np.float32)
@@ -1004,6 +1154,8 @@ def _collect_rollout(
         buf_card[t] = cards
         buf_zone[t] = zones
         buf_logp[t] = act_out["logp"].cpu().numpy()
+        buf_card_logp[t] = act_out["card_logp"].cpu().numpy()
+        buf_zone_logp[t] = act_out["zone_logp"].cpu().numpy()
         buf_val_s[t] = act_out["value_short"].cpu().numpy()
         buf_val_l[t] = act_out["value_long"].cpu().numpy()
 
@@ -1088,6 +1240,8 @@ def _collect_rollout(
         "card_action": _t(buf_card),
         "zone_action": _t(buf_zone),
         "old_logp": _t(buf_logp),
+        "old_card_logp": _t(buf_card_logp),
+        "old_zone_logp": _t(buf_zone_logp),
         "advantages": _t(advantages),
         "returns": _t(returns),
         "returns_short": _t(ret_s.astype(np.float32)),
@@ -1512,6 +1666,12 @@ def train_ppo_league(
     kickstart_anneal_frac = float(config.get("kickstart_anneal_frac", 0.4))
     magnet_tau = float(config.get("magnet_tau", 0.005))
     magnet_kl_coef = float(config.get("magnet_kl_coef", 0.05))
+    magnet_mode = str(config.get("magnet_mode", "ema")).strip().lower()
+    magnet_reset_interval = max(1, int(config.get("magnet_reset_interval", 20)))
+    oomd_coef = float(config.get("oomd_coef", 0.0))
+    use_prefix_adv = bool(config.get("use_prefix_adv", False))
+    use_compile = bool(config.get("use_compile", False))
+    num_workers = max(1, int(config.get("num_workers", 1)))
     l2_init_coef = float(config.get("l2_init_coef", 1e-4))
     critic_warmup_requested = int(config.get("critic_warmup_updates", 10))
 
@@ -1544,7 +1704,23 @@ def train_ppo_league(
     # L2-Init regenerative regularisation target theta_0.
     theta0 = snapshot_params(model) if l2_init_coef > 0.0 else None
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, betas=(0.9, 0.99), eps=1e-5, weight_decay=0.0)
+    card_q_head: CardQHead | None = (
+        CardQHead(hidden_dim=model.hidden_dim).to(device) if use_prefix_adv else None
+    )
+    card_q_opt: torch.optim.Optimizer | None = (
+        torch.optim.AdamW(card_q_head.parameters(), lr=lr, betas=(0.9, 0.99), eps=1e-5)
+        if card_q_head is not None
+        else None
+    )
+    oomd_state: list[torch.Tensor | None] | None = [] if oomd_coef > 0.0 else None
     magnet_net: torch.nn.Module | None = None
+    magnet_age = 0
+
+    if use_compile and device.type == "cuda" and hasattr(torch, "compile"):
+        try:
+            model = torch.compile(model, mode="reduce-overhead")  # type: ignore[assignment]
+        except Exception:
+            pass
 
     steps_per_update = max(1, num_envs * rollout_steps)
     total_updates = max(1, int(np.ceil(total_steps / steps_per_update)))
@@ -1559,6 +1735,7 @@ def train_ppo_league(
         domain_rand=use_domain_rand,
         seed=seed,
         auto_reset=True,
+        num_workers=num_workers,
     )
     stack_mgr = FrameStackManager(num_envs=num_envs, frame_stack=frame_stack)
     reward_scaler = RunningRewardScaler() if use_reward_scaling else None
@@ -1579,7 +1756,7 @@ def train_ppo_league(
             seed=seed + 999,
             num_envs=num_envs,
         )
-        league.add_snapshot(model)
+        league.add_snapshot(_unwrap_model(model))
 
     # Per-env opponent bookkeeping: opponents only change at episode boundaries.
     stage = 1
@@ -1716,20 +1893,37 @@ def train_ppo_league(
                     critic_only=critic_only,
                     aux_belief_coef=aux_belief_coef,
                     repo_coef=repo_coef,
+                    oomd_coef=oomd_coef if stage == 3 else 0.0,
+                    oomd_state=oomd_state if stage == 3 else None,
+                    card_q_head=card_q_head,
+                    card_q_opt=card_q_opt,
                 )
                 last_loss = ppo_stats["loss"]
                 last_stats = ppo_stats
                 if magnet_net is not None:
-                    ema_update_(magnet_net, model, magnet_tau)
+                    raw_model = _unwrap_model(model)
+                    if magnet_mode == "immd":
+                        # Two-timescale IMMD (Wang et al., ICLR 2025): freeze magnet for an outer epoch,
+                        # then hard-reset to current policy for linear last-iterate Nash contraction.
+                        magnet_age += 1
+                        if magnet_age >= magnet_reset_interval:
+                            magnet_net.load_state_dict(
+                                {k: v.detach().clone() for k, v in raw_model.state_dict().items()},
+                                strict=True,
+                            )
+                            magnet_age = 0
+                    else:
+                        ema_update_(magnet_net, raw_model, magnet_tau)
 
                 # Stage 3 Multi-Agent League Self-Play: snapshots, live PFSP and exploiters vs Main.
                 if stage == 3 and league is not None:
-                    league.refresh_latest(model)
+                    raw_model = _unwrap_model(model)
+                    league.refresh_latest(raw_model)
                     if update_idx % league_snapshot_interval == 0:
-                        league.add_snapshot(model)
+                        league.add_snapshot(raw_model)
                     if update_idx % league_exploiter_interval == 0:
                         exp_idx = (update_idx // league_exploiter_interval) % len(league.exploiters)
-                        exploiter_main_net[0] = make_frozen_copy(copy.deepcopy(model).to("cpu"))  # type: ignore[assignment]
+                        exploiter_main_net[0] = make_frozen_copy(copy.deepcopy(raw_model).to("cpu"))  # type: ignore[assignment]
                         if exploiter_env is None:
                             n_exp = max(1, min(2, num_envs))
                             exploiter_env = VectorizedClashEnv(
@@ -1803,17 +1997,19 @@ def train_ppo_league(
                     env_steps >= stage2_steps or (len(completed_wins) >= 20 and recent_win >= stage2_win_threshold)
                 ):
                     stage = 3
+                    raw_model = _unwrap_model(model)
                     if league is not None:
-                        league.seed_exploiters_from(model)
-                        league.add_snapshot(model)
-                        league.refresh_latest(model)
-                    # NashPG moving magnet starts at the current policy and trails it by EMA.
-                    magnet_net = make_frozen_copy(model)
+                        league.seed_exploiters_from(raw_model)
+                        league.add_snapshot(raw_model)
+                        league.refresh_latest(raw_model)
+                    # NashPG / IMMD magnet starts at the current policy.
+                    magnet_net = make_frozen_copy(raw_model)
+                    magnet_age = 0
 
                 should_eval = (update_idx % eval_every_updates == 0) or (update_idx == total_updates)
                 if should_eval:
                     last_eval = evaluate_policy(
-                        model=model,
+                        model=_unwrap_model(model),  # type: ignore[arg-type]
                         eval_episodes=eval_episodes,
                         frame_stack=frame_stack,
                         reward_config=reward_config,
