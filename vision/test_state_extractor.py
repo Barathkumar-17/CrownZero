@@ -6,6 +6,7 @@ from pathlib import Path
 import cv2, numpy as np, pytest
 sys.path.insert(0, str(Path(__file__).parent))
 import adb_executor
+import state_extractor
 from adb_executor import from_message, refusal, taps
 from contracts.validators import SCHEMA, ContractError
 from state_extractor import LOCKED, Extractor, contract_errors, load, message, replay
@@ -144,6 +145,23 @@ def test_unreadable_frames(tmp_path):
     check([0, 3])
     frame(1).write_bytes(good)  # a repaired frame comes back, in order
     check([0, 1, 3])
+
+
+def tower_hp(monkeypatch, t, frames):
+    """Feed one tower a sequence of (visible label: 'crown' / 'idle_crown' / None, bar reading) -> [(hp, flagged)]."""
+    ex, box, out = Extractor(), state_extractor.CAL["towers"][t], []
+    ex.off = (0, 0)
+    for label, fill in frames:
+        monkeypatch.setattr(state_extractor, "gold", lambda im, b: label is not None and b == box[label])
+        monkeypatch.setattr(state_extractor, "bar_fill", lambda im, b, ally: fill)
+        unc = []
+        out.append((ex.tower(None, t, unc, "f"), unc == ["f"]))
+    return out
+
+
+def test_covered_tower_label_keeps_the_last_value(monkeypatch):
+    seen = tower_hp(monkeypatch, "ally_right", [("crown", .7), (None, 0), (None, 0), ("crown", None), ("crown", .65)])
+    assert seen == [(.7, False), (.7, True), (.7, True), (.7, True), (.65, False)]
 
 
 def test_executor_taps():
