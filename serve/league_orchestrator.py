@@ -530,7 +530,7 @@ class LiveOrchestrator:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Live 2 Hz Clash AI serving orchestrator.")
+    parser = argparse.ArgumentParser(description="Live 2 Hz CrownZero serving orchestrator.")
     parser.add_argument(
         "--source",
         default="local_sim",
