@@ -1,9 +1,9 @@
 {
   "tag": "v3-beast",
-  "created_at_utc": "2026-12-04T16:20:14Z",
-  "git_sha": "eae8d48209e3b082c490bd94f1a99e5aeb02e592",
-  "git_branch": "claude-duet/full-ablations-v11",
-  "git_dirty": true,
+  "created_at_utc": "2026-12-04T16:49:33Z",
+  "git_sha": "50326cfe9237840304c28fefdadf723d9212c8f7",
+  "git_branch": "claude-duet/review-fixes",
+  "git_dirty": false,
   "schema_version": "1.1.0",
   "parameter_count": 888521,
   "parameter_cap": 10000000,
