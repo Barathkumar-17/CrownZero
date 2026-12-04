@@ -50,6 +50,18 @@ def test_fixtures():
         check_cards_frame(i, s)
 
 
+def test_greyed_cards_read_the_same():
+    im = load(FIX[0])  # all five cards in colour at 8 elixir: grey them out and lay a half-height recharge wipe over the lower part
+    H, W = im.shape[:2]
+    for b in adb_executor.CAL["hand_slots"] + [adb_executor.CAL["next_card"]]:
+        x0, y0, x1, y1 = int(b[0] * W), int((b[1] - .02) * H), int(b[2] * W), int(b[3] * H)
+        c = im[y0:y1, x0:x1].astype(np.float32) @ np.float32([.299, .587, .114])
+        c = (c - c.mean()) * .55 + c.mean()
+        c[len(c) // 2:] = .65 * c[len(c) // 2:] + .35 * 255
+        im[y0:y1, x0:x1] = np.clip(c, 0, 255)[..., None].astype(np.uint8)
+    assert Extractor()(im)["cards"] == hands[0]
+
+
 def test_out_of_deck_cards_are_uncertain_and_unplayable():
     s = states()[51]  # knight, tesla, mini_pekka, valkyrie, next the_log; 2 elixir
     assert s["glob"][4:8].tolist() == [0, -1, -1, 4] and np.allclose(s["glob"][8:12], [.3, 0, 0, .4]) and s["glob"][12] == -1
