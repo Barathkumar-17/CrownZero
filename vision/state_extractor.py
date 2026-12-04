@@ -296,6 +296,7 @@ def record_match(cap, out, max_s=MAX_MATCH_S, wait_s=None):
     -> (failing rows, ended_by_timeout, interrupted); failing rows is None when no match frame was seen."""
     out = Path(out)
     (out / "frames").mkdir(parents=True, exist_ok=False)
+    from vision.tap_logger import TapLogger
     try:
         taps = TapLogger(out / "taps.jsonl")
     except (RuntimeError, OSError, subprocess.SubprocessError) as e:

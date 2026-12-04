@@ -310,3 +310,95 @@ def test_legacy_variants_backward_compatible(variant: str) -> None:
 
     action = select_action(model, _make_obs(elixir_norm=0.6), deterministic=True)
     assert action["action_card_slot"] in range(5)
+
+
+def test_opp_hand_logits_shape_and_finite(final_model: ClashRoyaleNet) -> None:
+    spatial, gvec = _batch(bsz=3)
+    with torch.inference_mode():
+        out = final_model(spatial, gvec)
+    assert "opp_hand_logits" in out
+    assert tuple(out["opp_hand_logits"].shape) == (3, 8)
+    assert torch.isfinite(out["opp_hand_logits"]).all()
+
+
+def test_early_exit_kl_halts_looped_core(final_model: ClashRoyaleNet) -> None:
+    spatial, gvec = _batch(bsz=2)
+    assert final_model.core_loops == 3 and not final_model.training
+    with torch.inference_mode():
+        full = final_model.encode(spatial, gvec, early_exit_kl=None)
+        early = final_model.encode(spatial, gvec, early_exit_kl=1e3)
+    assert full["loops_executed"] == final_model.core_loops
+    assert early["loops_executed"] < final_model.core_loops
+    # Training mode must always run every loop, even with a threshold set.
+    final_model.train()
+    try:
+        with torch.no_grad():
+            trained = final_model.encode(spatial, gvec, early_exit_kl=1e3)
+    finally:
+        final_model.eval()
+    assert trained["loops_executed"] == final_model.core_loops
+    # select_action accepts the kwarg and never invokes the belief head.
+    belief_calls = 0
+
+    def _count_belief(_module, _inputs, _output) -> None:
+        nonlocal belief_calls
+        belief_calls += 1
+
+    handle = final_model.opp_hand_belief_head.register_forward_hook(_count_belief)
+    try:
+        obs = _make_obs(0.8)
+        out = final_model.select_action(obs, deterministic=True, early_exit_kl=1e3)
+    finally:
+        handle.remove()
+    assert out is not None
+    assert belief_calls == 0
+
+
+def test_early_exit_probe_matches_encode_card_logits() -> None:
+    """The looped-core KL probe must see the same fused (SimBa + post-norm) features as encode()."""
+    torch.manual_seed(0)
+    model = build_model("final").eval()
+    assert model.core_loops == 3 and model.gru is None
+    spatial, gvec = _batch(bsz=2)
+    probes: list[torch.Tensor] = []
+    handle = model.card_head.register_forward_hook(lambda _m, _i, out: probes.append(out.detach().clone()))
+    try:
+        with torch.inference_mode():
+            # Negative threshold never halts: probes fire after loops 1 and 2, then encode's final head call.
+            model.encode(spatial, gvec, early_exit_kl=-1.0)
+    finally:
+        handle.remove()
+    assert len(probes) == model.core_loops  # (core_loops - 1) probes + the final card_head
+    try:
+        for loops in (1, 2):
+            model.core_loops = loops
+            with torch.inference_mode():
+                ref = model.encode(spatial, gvec, early_exit_kl=None)["card_logits"]
+            torch.testing.assert_close(probes[loops - 1], ref)
+    finally:
+        model.core_loops = 3
+
+
+def test_record_match_imports_tap_logger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import vision.state_extractor as se
+    import vision.tap_logger as tl
+
+    made: list[Path] = []
+
+    class _FakeTaps:
+        count = 0
+
+        def __init__(self, path) -> None:  # type: ignore[no-untyped-def]
+            made.append(Path(path))
+
+        def close(self) -> None:
+            pass
+
+    class _NoFrames:
+        def get(self):  # type: ignore[no-untyped-def]
+            return None, 0, False
+
+    monkeypatch.setattr(tl, "TapLogger", _FakeTaps)
+    out = tmp_path / "match"
+    assert se.record_match(_NoFrames(), out, max_s=1.0, wait_s=0.0) == (None, False, False)
+    assert made == [out / "taps.jsonl"]

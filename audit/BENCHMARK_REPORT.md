@@ -16,7 +16,7 @@ Source: C:\Users\maxil\.t3\scratch\2026-12-04-https-clash-of-commits-ieeerasvitc
 
 | Check | Value |
 | --- | --- |
-| parameter_count | 1725625 |
-| p95_latency_ms | 9.396499954164028 |
-| smoke_loss_start | 21.354785919189453 |
-| smoke_loss_end | 0.00038200014387257397 |
+| parameter_count | 1742593 |
+| p95_latency_ms | 16.429099952802062 |
+| smoke_loss_start | 43.353939056396484 |
+| smoke_loss_end | 0.001334457891061902 |
