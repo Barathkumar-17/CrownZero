@@ -27,12 +27,15 @@ Per match:
 - enemy_elixir: 0.5 on every frame. PLACEHOLDER: enemy elixir is not visible on the phone, so
   there is no label; the real-data trainer config must give this head weight 0.
 - match_id: 0-d string array "<source>_<match>", also the file name (<out>/<source>_<match>.npz).
+  A recording whose states.npz is byte-identical (sha256) to another is built once: human
+  before yt, then by match name; the copy is skipped with a stderr warning.
   After a build, every human_*.npz / yt_*.npz in out_dir that the build did not write is deleted
   (one stderr line each), so a renamed or deleted recording leaves no stale copy behind.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -239,6 +242,21 @@ def build_match(source: str, match: str, folder: Path, out_dir: Path, arena=None
     return out
 
 
+def dedupe(matches: Sequence[tuple[str, str, Path]]) -> list[tuple[str, str, Path]]:
+    """Drop recordings whose states.npz is byte-identical (sha256) to an earlier one, in a fixed
+    order: human before yt, then by match name. Each skipped copy gets a stderr warning."""
+    seen: dict[str, Path] = {}
+    out = []
+    for src, name, d in sorted(matches, key=lambda m: (m[0] != "human", m[1])):
+        digest = hashlib.sha256((d / "states.npz").read_bytes()).hexdigest()
+        if digest in seen:
+            _warn(f"{d}: states.npz is identical to {seen[digest]}, skipped as a duplicate recording")
+            continue
+        seen[digest] = d
+        out.append((src, name, d))
+    return out
+
+
 def remove_stale(out_dir: Path, written: Sequence[Path]) -> None:
     """Delete human_*.npz / yt_*.npz in out_dir that this run did not write (renamed or deleted
     recordings), so one match never sits under two match_ids. Other files (synthetic_*.npz) stay."""
@@ -260,7 +278,7 @@ def build_processed(human_dir: str | Path, yt_dir: str | Path, out_dir: str | Pa
             f".gitkeep). Record a match with `{RECORD_CMD}` using a new folder inside {human_dir} as OUT_DIR.")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    written = [p for src, name, d in matches if (p := build_match(src, name, d, out_dir, arena)) is not None]
+    written = [p for src, name, d in dedupe(matches) if (p := build_match(src, name, d, out_dir, arena)) is not None]
     remove_stale(out_dir, written)
     if not written:
         raise EmptyDataError(f"{len(matches)} recorded match(es) found but no frame was kept by the labeller; "

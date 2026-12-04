@@ -355,3 +355,17 @@ def test_stale_outputs_removed_others_kept(dirs, capsys):
     assert rm.build_processed(human, yt, out) == [out / "human_match_0002.npz"]
     assert sorted(p.name for p in out.iterdir()) == ["human_match_0002.npz", "notes.txt", "synthetic_000_0000.npz"]
     assert "removed stale" in capsys.readouterr().err
+
+
+def test_same_recording_in_both_sources_written_once(dirs, capsys):
+    human, yt, out = dirs
+    write_fake_human_match(yt / "a_copy", T=6)
+    write_fake_human_match(human / "z_match", T=6)  # same seed and T: identical states.npz
+    write_fake_human_match(yt / "other", T=6, seed=1)
+    (yt / "manifest.json").write_text(json.dumps([{"match": "other"}, {"match": "a_copy"}]))
+    (out).mkdir()
+    (out / "yt_a_copy.npz").write_bytes(b"old")  # an earlier build of the duplicate is cleaned up
+    paths = rm.build_processed(human, yt, out)
+    assert [p.name for p in paths] == ["human_z_match.npz", "yt_other.npz"]
+    assert sorted(p.name for p in out.iterdir()) == ["human_z_match.npz", "yt_other.npz"]
+    assert "skipped as a duplicate" in capsys.readouterr().err
