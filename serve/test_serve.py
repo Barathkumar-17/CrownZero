@@ -424,3 +424,15 @@ def test_readme_export_is_where_the_watchdog_policy_server_looks(tmp_path, monke
                 p.wait(timeout=5)
         for p in paths:
             p.unlink(missing_ok=True)
+
+
+def test_league_checkpoint_loads_and_acts(tmp_path):
+    from ml.league_model import ClashRoyaleNet
+
+    net = ClashRoyaleNet(variant="final")
+    ckpt = tmp_path / "league_final.pt"
+    torch.save({"variant": "final", "state_dict": net.state_dict()}, ckpt)
+    p = Policy(ckpt)
+    action = p.act(frame())
+    assert validate_action_message(action)["action_card_slot"] in range(5)
+    assert len(action["heatmap_8x12"]) == 8 and len(action["heatmap_8x12"][0]) == 12
