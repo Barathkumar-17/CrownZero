@@ -56,7 +56,7 @@ def test_cli_returns_1_and_prints_error(tmp_path, capsys):
 
 
 def test_shipped_releases_match_their_manifests():
-    for tag in ("v3-beast", "v4-frozen"):
+    for tag in ("v4-frozen",):
         rel = REPO_ROOT / "stable_release" / tag
         manifest = json.loads((rel / "manifest.json").read_text(encoding="utf-8"))
         assert sha256_file(rel / "model.pt") == manifest["checkpoint_sha256"], tag

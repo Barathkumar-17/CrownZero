@@ -18,7 +18,7 @@ from scripts.stress_test_10_matches import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-RELEASE = REPO_ROOT / "stable_release" / "v3-beast" / "model.pt"
+RELEASE = REPO_ROOT / "stable_release" / "v4-frozen" / "model.pt"
 
 
 def _gv(ally=(1.0, 1.0, 1.0), enemy=(1.0, 1.0, 1.0)):

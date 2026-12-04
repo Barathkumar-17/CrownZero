@@ -7,8 +7,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RELEASE_HINT = (
-    "Use a release checkpoint: stable_release/v3-beast/model.pt (best checkpoint of the full run) "
-    "or stable_release/v4-frozen/model.pt (quick test run)."
+    "Use a release checkpoint: stable_release/v4-frozen/model.pt "
+    "(quick test run, not a trained policy)."
 )
 
 

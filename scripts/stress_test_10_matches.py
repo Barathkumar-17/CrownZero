@@ -6,7 +6,7 @@ configs. Verifies zero exceptions, 100% Validators compliance, zero illegal
 actions, and CPU inference p95 < 15.0 ms.
 
 Usage:
-    python scripts/stress_test_10_matches.py --checkpoint stable_release/v3-beast/model.pt --matches 10
+    python scripts/stress_test_10_matches.py --checkpoint stable_release/v4-frozen/model.pt --matches 10
 """
 
 from __future__ import annotations
@@ -597,7 +597,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--checkpoint",
-        default="stable_release/v3-beast/model.pt",
+        default="stable_release/v4-frozen/model.pt",
         help="Path to the .pt checkpoint to test",
     )
     parser.add_argument("--matches", type=int, default=10, help="Number of consecutive matches (default: 10)")

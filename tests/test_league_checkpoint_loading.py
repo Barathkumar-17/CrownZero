@@ -13,7 +13,7 @@ import torch.nn as nn
 from serve.league_policy_server import PolicyEngine, _load_checkpoint_into_model
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-RELEASE = REPO_ROOT / "stable_release" / "v3-beast"
+RELEASE = REPO_ROOT / "stable_release" / "v4-frozen"
 
 
 class _Pickled(nn.Module):
@@ -56,5 +56,5 @@ def test_plain_state_dict_without_manifest_loads(tmp_path: Path):
 
 
 def test_missing_checkpoint_message_names_a_real_one(tmp_path: Path):
-    with pytest.raises(FileNotFoundError, match="stable_release/v3-beast/model.pt"):
+    with pytest.raises(FileNotFoundError, match="stable_release/v4-frozen/model.pt"):
         _load_checkpoint_into_model(nn.Linear(2, 2), tmp_path / "nope.pt")

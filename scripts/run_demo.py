@@ -25,7 +25,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from serve.preflight import missing_model  # noqa: E402
 
-DEFAULT_CHECKPOINT = REPO_ROOT / "stable_release" / "v3-beast" / "model.pt"
+DEFAULT_CHECKPOINT = REPO_ROOT / "stable_release" / "v4-frozen" / "model.pt"
 DASHBOARD_PORT = 8080
 
 

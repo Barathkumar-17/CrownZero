@@ -91,7 +91,7 @@ def _load_checkpoint_into_model(model: nn.Module, checkpoint_path: Path) -> None
     if not checkpoint_path.is_file():
         raise FileNotFoundError(
             f"checkpoint not found: {checkpoint_path}. "
-            "Try stable_release/v3-beast/model.pt (full run) or stable_release/v4-frozen/model.pt (quick run)."
+            "Try stable_release/v4-frozen/model.pt (quick test run, not a trained policy)."
         )
     _verify_manifest_hash(checkpoint_path)
     # Plain weights only. A pickled checkpoint can run code when loaded, so there is no fallback.
