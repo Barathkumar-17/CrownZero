@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import random
+import re
 from pathlib import Path
 from typing import Dict, List, Sequence, Tuple
 
@@ -103,15 +104,44 @@ def list_matches(data_dir: str | Path) -> List[Path]:
     return sorted(Path(data_dir).glob("*.npz"))
 
 
+_MIRROR_SUFFIX = re.compile(r"(?:__mirror|_mirror|_flipped|_flip)$", re.IGNORECASE)
+
+
+def match_key(path: str | Path) -> str:
+    """Which match a file belongs to: its `match_id` array if present, else the
+    file stem minus a mirror suffix (_mirror, __mirror, _flip, _flipped)."""
+    path = Path(path)
+    try:
+        with np.load(path, allow_pickle=False) as z:
+            ids = z["match_id"] if "match_id" in z.files else None
+    except Exception as e:  # noqa: BLE001
+        raise DataFormatError(f"{path}: cannot read .npz ({e})") from e
+    if ids is None:
+        return _MIRROR_SUFFIX.sub("", path.stem)
+    if ids.ndim > 1 or ids.dtype.kind not in "US":
+        raise DataFormatError(f"{path}: array 'match_id' must be a 0-d or 1-d str array, got {ids.dtype} {ids.shape}")
+    values = {str(v) for v in np.atleast_1d(ids)}
+    if len(values) != 1:
+        raise DataFormatError(f"{path}: array 'match_id' must hold exactly one distinct value, got {sorted(values)}")
+    return values.pop()
+
+
 def split_matches(files: Sequence[Path], val_split: float, seed: int) -> Tuple[List[Path], List[Path]]:
-    """Split by MATCH so frames of one match never land in both splits."""
+    """Split by MATCH so frames of one match never land in both splits. Files are
+    grouped by match_key, so a mirrored copy always lands with its original."""
     files = list(files)
-    if len(files) < 2:
-        raise ValueError(f"need at least 2 match files to split, found {len(files)}")
+    groups: Dict[str, List[Path]] = {}
+    for f in files:
+        groups.setdefault(match_key(f), []).append(f)
+    if len(groups) < 2:
+        raise ValueError(f"need at least 2 distinct matches to split, found {len(groups)} in {len(files)} files")
+    keys = sorted(groups)
     rng = random.Random(seed)
-    rng.shuffle(files)
-    n_val = min(len(files) - 1, max(1, round(len(files) * val_split)))
-    return sorted(files[n_val:]), sorted(files[:n_val])
+    rng.shuffle(keys)
+    n_val = min(len(keys) - 1, max(1, round(len(keys) * val_split)))
+    val = [f for k in keys[:n_val] for f in groups[k]]
+    train = [f for k in keys[n_val:] for f in groups[k]]
+    return sorted(train), sorted(val)
 
 
 class BCDataset(Dataset):

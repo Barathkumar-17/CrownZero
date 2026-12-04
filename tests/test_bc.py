@@ -1,10 +1,11 @@
 import math
+import random
 
 import numpy as np
 import pytest
 import yaml
 
-from ml.bc_data import BCDataset, DataFormatError, make_synthetic, split_matches, validate_npz
+from ml.bc_data import BCDataset, DataFormatError, make_synthetic, match_key, split_matches, validate_npz
 from ml.masks import WAIT_INDEX
 from ml.train_bc import ROOT, main
 
@@ -22,6 +23,65 @@ def test_split_by_match(tmp_path):
     tr, va = split_matches(files, 0.2, seed=0)
     assert len(va) == 1 and len(tr) == 4 and not set(tr) & set(va)
 
+
+
+def _mirrored_pairs(tmp_path, use_match_id):
+    """10 matches, each saved as an original and a mirrored copy (own file)."""
+    files = []
+    for m in range(10):
+        for k, suffix in enumerate(("", "_mirror")):
+            # with match_id the stems are unrelated, so only the array can pair them
+            name = f"rec_{2 * m + k:03d}" if use_match_id else f"m{m:02d}{suffix}"
+            p = tmp_path / f"{name}.npz"
+            extra = {"match_id": np.array(f"src_{m:02d}")} if use_match_id else {}
+            np.savez(p, x=np.zeros(1), **extra)
+            files.append(p)
+    return files
+
+
+def _old_file_level_split(files, val_split, seed):
+    files = list(files)
+    rng = random.Random(seed)
+    rng.shuffle(files)
+    n_val = min(len(files) - 1, max(1, round(len(files) * val_split)))
+    return sorted(files[n_val:]), sorted(files[:n_val])
+
+
+@pytest.mark.parametrize("use_match_id", [False, True])
+def test_split_keeps_mirrored_copy_with_original(tmp_path, use_match_id):
+    files = _mirrored_pairs(tmp_path, use_match_id)
+    assert len({match_key(f) for f in files}) == 10
+    old_leaks = 0
+    for seed in range(50):
+        tr, va = split_matches(files, 0.2, seed=seed)
+        assert sorted(tr + va) == sorted(files) and va and tr
+        assert not {match_key(f) for f in tr} & {match_key(f) for f in va}
+        otr, ova = _old_file_level_split(files, 0.2, seed)
+        old_leaks += bool({match_key(f) for f in otr} & {match_key(f) for f in ova})
+    assert old_leaks > 0  # the old file-level split put some mirrored pair apart
+
+
+def test_match_key_strips_mirror_suffixes(tmp_path):
+    for name in ("a_mirror", "a__MIRROR", "a_flip", "a_Flipped", "a"):
+        p = tmp_path / f"{name}.npz"
+        np.savez(p, x=np.zeros(1))
+        assert match_key(p) == "a"
+
+
+def test_match_key_rejects_mixed_match_ids(tmp_path):
+    p = tmp_path / "mixed.npz"
+    np.savez(p, match_id=np.array(["s_1", "s_2"]))
+    with pytest.raises(DataFormatError, match=r"mixed\.npz.*'match_id'"):
+        match_key(p)
+
+
+def test_split_needs_two_distinct_matches(tmp_path):
+    files = []
+    for name in ("only", "only_mirror"):
+        files.append(tmp_path / f"{name}.npz")
+        np.savez(files[-1], x=np.zeros(1))
+    with pytest.raises(ValueError, match="at least 2 distinct matches"):
+        split_matches(files, 0.2, seed=0)
 
 def test_validation_names_file_and_array(tmp_path):
     f = make_synthetic(1, 10, seed=0, out_dir=tmp_path)[0]
