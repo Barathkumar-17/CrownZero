@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import math
 import sys
@@ -64,23 +65,39 @@ def _extract_state_dict(blob: Any) -> dict[str, torch.Tensor]:
     raise ValueError("checkpoint does not contain a valid PyTorch state_dict")
 
 
+def _verify_manifest_hash(checkpoint_path: Path) -> None:
+    """If a ``manifest.json`` sits next to ``model.pt``, the file must match its recorded SHA-256."""
+    manifest_path = checkpoint_path.parent / "manifest.json"
+    if checkpoint_path.name != "model.pt" or not manifest_path.is_file():
+        return
+    try:
+        expected = json.loads(manifest_path.read_text(encoding="utf-8")).get("checkpoint_sha256")
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"cannot read manifest {manifest_path}: {exc}") from exc
+    if not expected:
+        return
+    digest = hashlib.sha256(checkpoint_path.read_bytes()).hexdigest()
+    if digest != expected:
+        raise RuntimeError(
+            f"checkpoint {checkpoint_path} does not match {manifest_path.name} "
+            f"(sha256 {digest[:12]}..., expected {str(expected)[:12]}...). Refusing to load it."
+        )
+
+
 def _load_checkpoint_into_model(model: nn.Module, checkpoint_path: Path) -> None:
     if not checkpoint_path.is_file():
-        raise FileNotFoundError(f"checkpoint not found: {checkpoint_path}")
-    blob = None
-    last_exc: Exception | None = None
-    for kwargs in (
-        {"map_location": "cpu", "weights_only": True},
-        {"map_location": "cpu", "weights_only": False},
-        {"map_location": "cpu"},
-    ):
-        try:
-            blob = torch.load(checkpoint_path, **kwargs)
-            break
-        except Exception as exc:  # pragma: no cover - torch version compatibility
-            last_exc = exc
-    if blob is None:
-        raise RuntimeError(f"failed to read checkpoint {checkpoint_path}: {last_exc}")
+        raise FileNotFoundError(
+            f"checkpoint not found: {checkpoint_path}. "
+            "Try stable_release/v3-beast/model.pt (full run) or stable_release/v4-frozen/model.pt (quick run)."
+        )
+    _verify_manifest_hash(checkpoint_path)
+    # Plain weights only. A pickled checkpoint can run code when loaded, so there is no fallback.
+    try:
+        blob = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    except Exception as exc:
+        raise RuntimeError(
+            f"failed to read checkpoint {checkpoint_path} as plain weights (weights_only=True): {exc}"
+        ) from exc
 
     state = _extract_state_dict(blob)
     try:
