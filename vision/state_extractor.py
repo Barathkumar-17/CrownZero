@@ -15,7 +15,7 @@ CAL = json.loads((HERE / "calibration.json").read_text())
 SCHEMA = json.loads((HERE.parent / "contracts/state_schema.json").read_text())
 LOCKED = {c["name"]: c["id"] for c in SCHEMA["deck_config"]["cards"]}
 TOWERS = ["ally_left", "ally_right", "ally_king", "enemy_left", "enemy_right", "enemy_king"]  # global_vector 13..18
-MATCH_S, PLAY_NORM_S = 180.0, 10.0  # Barath's values, not written into state_schema.json yet; time = seconds elapsed
+MATCH_S, PLAY_NORM_S = 180.0, 10.0  # denominators from state_schema.json v1.1.0 (match seconds / 180, seconds since last play / 10)
 TROOP_FIELDS = [f"spatial_{i}" for i in range(12)]
 
 
@@ -196,7 +196,7 @@ class Extractor:
 
 def message(s, ts):
     b64 = lambda a: base64.b64encode(a.tobytes()).decode()
-    return {"schema_version": "1.0.0", "timestamp_ms": int(ts), "source": "usb_phone",
+    return {"schema_version": "1.1.0", "timestamp_ms": int(ts), "source": "usb_phone",
             "spatial_grid_b64": b64(s["spatial"]), "global_vector": [float(v) for v in s["glob"]],
             "legal_card_mask": s["card_mask"].tolist(), "legal_tile_mask_b64": b64(s["tile_mask"])}
 
