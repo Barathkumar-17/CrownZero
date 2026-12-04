@@ -197,6 +197,19 @@ def test_accuracy_rate_with_undetectable_plays():
     assert rep["match_rate"] == 0.8 and not rep["meets_target"]
 
 
+def test_accuracy_fails_when_matched_plays_have_no_zone():
+    # every play is detected and time-matched, but each tap is on the enemy side (row 1), illegal for
+    # the knight, so infer() rejects it and every matched play keeps action_zone_xy = None
+    frames, _ = recording(20)
+    taps = [tap_at(k * 1500 + 250, 1, 5) for k in range(20)]
+    rep = inf.accuracy_report(frames, taps, ARENA)
+    assert (rep["marks"], rep["matched"]) == (20, 20)
+    assert all(r["play"]["action_zone_xy"] is None for r in rep["rows"])
+    assert not rep["meets_target"]
+    frames, taps = recording(20)  # same recording with legal taps: every zone known, target met
+    assert inf.accuracy_report(frames, taps, ARENA)["meets_target"]
+
+
 def test_accuracy_ignores_hand_card_taps():
     arena = (0.0, 0.0, 1.0, 0.8)
     frames, _ = recording(5)
