@@ -76,11 +76,8 @@ def test_same_card_in_two_slots_is_unreadable():
 
 def test_team_validator():
     S = states()
-    ok = [i for i, s in S.items() if not contract_errors([message(s, 0)])]
-    assert {0, 106} <= set(ok)  # next card is knight
-    # schema 1.0.0 has no "unknown next card"; every failure must be exactly that
-    assert all("next_card_id" in e for e in contract_errors(message(s, 0) for s in S.values()))
-    assert all(S[i]["glob"][12] == -1 for i in set(S) - set(ok))
+    assert not contract_errors(message(s, 0) for s in S.values())
+    assert [i for i, s in S.items() if s["glob"][12] == -1] == [42, 51, 76, 83]  # next card is off-deck there
 
 
 def test_locked_deck_frame():
