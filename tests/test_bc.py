@@ -61,6 +61,19 @@ def test_split_keeps_mirrored_copy_with_original(tmp_path, use_match_id):
     assert old_leaks > 0  # the old file-level split put some mirrored pair apart
 
 
+def test_split_uses_original_match_id_even_if_mirror_stem_matches_another_file(tmp_path):
+    original = tmp_path / "first.npz"
+    other = tmp_path / "second.npz"
+    mirror = tmp_path / "second_mirror.npz"
+    np.savez(original, match_id="first")
+    np.savez(other, match_id="second")
+    np.savez(mirror, match_id="first")
+
+    train, val = split_matches([original, other, mirror], 0.5, seed=0)
+    assert {original, mirror} in (set(train), set(val))
+    assert {other} in (set(train), set(val))
+
+
 def test_match_key_strips_mirror_suffixes(tmp_path):
     for name in ("a_mirror", "a__MIRROR", "a_flip", "a_Flipped", "a"):
         p = tmp_path / f"{name}.npz"

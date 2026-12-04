@@ -108,8 +108,11 @@ _MIRROR_SUFFIX = re.compile(r"(?:__mirror|_mirror|_flipped|_flip)$", re.IGNORECA
 
 
 def match_key(path: str | Path) -> str:
-    """Which match a file belongs to: its `match_id` array if present, else the
-    file stem minus a mirror suffix (_mirror, __mirror, _flip, _flipped)."""
+    """Return the match_id, which a mirrored copy must inherit from its original.
+
+    For files without match_id, use the stem minus a trailing mirror suffix
+    (_mirror, __mirror, _flip, _flipped).
+    """
     path = Path(path)
     try:
         with np.load(path, allow_pickle=False) as z:
@@ -127,8 +130,10 @@ def match_key(path: str | Path) -> str:
 
 
 def split_matches(files: Sequence[Path], val_split: float, seed: int) -> Tuple[List[Path], List[Path]]:
-    """Split by MATCH so frames of one match never land in both splits. Files are
-    grouped by match_key, so a mirrored copy always lands with its original."""
+    """Group files by match_key before splitting into training and validation.
+
+    A mirror carrying its original's match_id stays in the same split.
+    """
     files = list(files)
     groups: Dict[str, List[Path]] = {}
     for f in files:
