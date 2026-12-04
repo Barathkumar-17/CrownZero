@@ -30,6 +30,11 @@ def test_touch_device():
     assert touch_device(LISTING) == ("/dev/input/event3", 0, 10799, 0, 24079)
     with pytest.raises(RuntimeError):
         touch_device("add device 1: /dev/input/event0\n  name: \"gpio-keys\"\n")
+    # a touch block without a device path is skipped, not a TypeError
+    pathless = LISTING.replace("/dev/input/event3", "unknown")
+    with pytest.raises(RuntimeError):
+        touch_device(pathless)
+    assert touch_device(pathless + LISTING) == ("/dev/input/event3", 0, 10799, 0, 24079)
 
 
 def test_lifts():

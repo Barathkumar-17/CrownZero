@@ -4,15 +4,16 @@ One JSON object per line: timestamp_ms (host clock, when the event arrived) and 
 A card is placed where the finger is lifted, whether it was tapped or dragged there.
 Taps sent with `adb shell input tap` do not show up here. state_extractor.py live starts this by itself.
 """
-import json, re, subprocess, threading, time
+import json, re, subprocess, sys, threading, time
 
 
 def touch_device(listing):
     """(device path, x min, x max, y min, y max) from `getevent -lp`."""
     for block in listing.split("add device")[1:]:
         ax = [re.search(rf"ABS_MT_POSITION_{a}\s.*?min (-?\d+), max (\d+)", block) for a in "XY"]
-        if all(ax) and "INPUT_PROP_DIRECT" in block:
-            return (re.search(r"/dev/input/\w+", block)[0], *(int(v) for m in ax for v in m.groups()))
+        dev = re.search(r"/dev/input/\w+", block)
+        if dev and all(ax) and "INPUT_PROP_DIRECT" in block:
+            return (dev[0], *(int(v) for m in ax for v in m.groups()))
     raise RuntimeError("no touch screen in `adb shell getevent -lp`")
 
 
@@ -45,7 +46,12 @@ class TapLogger:
         self.thread.start()
 
     def _run(self, path, axes):
-        with open(path, "w") as f:
+        try:
+            f = open(path, "w")
+        except OSError as e:  # a daemon thread would otherwise die without a word
+            print(f"[tap_logger] cannot write {path}, taps are not logged: {e}", file=sys.stderr, flush=True)
+            return
+        with f:
             for x, y in lifts(self.proc.stdout, *axes):
                 f.write(json.dumps({"timestamp_ms": int(time.time() * 1000), "x": round(x, 4), "y": round(y, 4)}) + "\n")
                 f.flush()
