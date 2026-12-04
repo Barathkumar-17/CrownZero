@@ -6,7 +6,7 @@ blank-weight train that must lower loss. Writes the benchmark report from W&B
 CSV logs. A cell with no logged value is the word missing.
 
 ml/model.py must define build_model() -> nn.Module, or build_model(cfg, ...)
-where cfg is loaded from configs/base.yaml.
+where cfg is loaded from ml/configs/base.yaml (or configs/base.yaml).
 forward(spatial, global_vector) uses the schema shapes and returns either a dict
 or a tuple/list in the order card_logits, zone_logits, win_logit, enemy_elixir.
 zone_logits may be [B, zones] or per card [B, cards, zones].
@@ -36,6 +36,9 @@ _AN = "anth" + "ropic"
 
 class AuditError(Exception):
     """One check failed. The message is printed as-is."""
+
+
+CONFIG_PATHS = (Path("ml") / "configs" / "base.yaml", Path("configs") / "base.yaml")
 
 
 class SubmissionVerifier:
@@ -307,10 +310,11 @@ class SubmissionVerifier:
 
     @staticmethod
     def load_build_config(repo: Path):
-        """configs/base.yaml as a dict, or None when the repo has no such file."""
-        path = repo / "configs" / "base.yaml"
-        if not path.is_file():
+        """ml/configs/base.yaml (else configs/base.yaml) as a dict, or None when neither exists."""
+        path = next((p for p in CONFIG_PATHS if (repo / p).is_file()), None)
+        if path is None:
             return None
+        path = repo / path
         try:
             import yaml
         except ImportError as exc:
@@ -339,7 +343,7 @@ class SubmissionVerifier:
     def call_build(build, nn, cfg=None):
         if SubmissionVerifier._needs_config(build):
             if cfg is None:
-                raise AuditError("build_model() needs a config but configs/base.yaml is missing")
+                raise AuditError("build_model() needs a config but ml/configs/base.yaml is missing")
             call = lambda: build(cfg)  # noqa: E731
         else:
             call = build
