@@ -189,7 +189,7 @@ flowchart TD
 
 ## Latency
 
-CPU p95 budget is under 15 ms across 500 forward passes (`audit/verify_submission.py`). Last recorded runs: 7.95 ms (earlier model revision, machine not recorded) and 16.43 ms (current model, default threads, `audit/BENCHMARK_REPORT.md`). Latency depends on the machine and thread count, so re-measure on the demo laptop before quoting a number.
+CPU p95 budget is under 15 ms across 500 forward passes (`audit/verify_submission.py`). Last recorded runs: 7.95 ms (earlier model revision, machine not recorded) and 16.43 ms (current model, machine not recorded, default threads, `audit/BENCHMARK_REPORT.md`). Latency depends on the machine and thread count, so re-measure on the demo laptop before quoting a number.
 
 ## Training
 
