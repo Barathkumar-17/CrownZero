@@ -6,6 +6,7 @@ W, H = 720, 1600  # decode size; all calibration is in screen fractions, so reso
 # No picture for this long: restart the stream, the link may be dead without having closed. A still screen
 # (menus) also sends nothing, so this must be far longer than any normal pause; an exited process restarts at once.
 SILENT_S = 30
+RESTART_S = 1.0  # pause before restarting a crashed capture worker
 
 
 class PhoneCapture:
@@ -15,9 +16,24 @@ class PhoneCapture:
         self._frame, self._ts, self._given = None, 0, 0
         self._stop, self._procs, self._heard = False, [], time.monotonic()
         self.stale_reuses = 0
-        threading.Thread(target=self._loop, daemon=True).start()
+        self.errors, self.last_error = 0, None
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
 
     def _loop(self):
+        # The worker must never die quietly: a crash here (ffmpeg or adb missing, bad frame, ...) used to end the
+        # thread, and get() then served the last frame as "stale" forever. Log, tear down, retry.
+        while not self._stop:
+            try:
+                self._run()
+            except Exception as e:
+                self.errors += 1
+                self.last_error = repr(e)
+                print(f"[phone_capture] capture worker crashed, restarting in {RESTART_S:g} s: {e!r}", flush=True)
+                self._kill()
+                time.sleep(RESTART_S)
+
+    def _run(self):
         import numpy as np
         n = W * H * 3
         while not self._stop:  # screenrecord caps at 180 s per run -> restart
@@ -52,6 +68,8 @@ class PhoneCapture:
 
     def get(self, timeout=0.15):
         """-> (frame RGB uint8 [H,W,3] or None, host receive time ms, is_stale)"""
+        if not self._thread.is_alive() and not self._stop:
+            raise RuntimeError(f"phone capture worker is not running (last error: {self.last_error})")
         with self._cond:
             fresh = self._cond.wait_for(lambda: self._ts > self._given, timeout)
             silent = time.monotonic() - self._heard > SILENT_S
