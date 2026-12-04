@@ -1,0 +1,307 @@
+{
+  "file": "v1-ppo-s1_3.82M.pt",
+  "tag": "v1-ppo-s1",
+  "param_count": 3822567,
+  "torch_version": "2.15.0+cpu",
+  "export_method": "script",
+  "weights": "PPO stage 1 from blank weights (seed 0), 501,760 simulator steps, 490 updates (mid-run snapshot)",
+  "seed": 0,
+  "git_commit": "a8852b622f8e78ed2f276e525517c4744b6cf238",
+  "inputs": [
+    {
+      "name": "spatial",
+      "shape": [
+        "B",
+        56,
+        16,
+        12
+      ],
+      "dtype": "float32",
+      "note": "4 stacked frames x 14 channels, oldest frame first"
+    },
+    {
+      "name": "global_vec",
+      "shape": [
+        "B",
+        20
+      ],
+      "dtype": "float32"
+    }
+  ],
+  "outputs": [
+    {
+      "name": "card_logits",
+      "shape": [
+        "B",
+        5
+      ]
+    },
+    {
+      "name": "zone_logits",
+      "shape": [
+        "B",
+        5,
+        96
+      ]
+    },
+    {
+      "name": "win_logit",
+      "shape": [
+        "B",
+        1
+      ]
+    },
+    {
+      "name": "enemy_elixir",
+      "shape": [
+        "B",
+        1
+      ]
+    }
+  ],
+  "output_type": "dict",
+  "enemy_elixir_units": "elixir, 0..10 (net output x 10)",
+  "card_index_convention": {
+    "0": "wait / no-op",
+    "1..4": "hand slots 0..3"
+  },
+  "mask_value": -1000000000.0,
+  "masks_applied_in_model": false,
+  "gru_state": "reset to zeros on every forward() call",
+  "loaded_forward_ms_batch1": 0.7134,
+  "training": {
+    "script": "ml/train_ppo.py",
+    "config": {
+      "model_config": "ml/configs/base.yaml",
+      "opponents": [
+        "passive",
+        "passive",
+        "passive",
+        "passive",
+        "random",
+        "random",
+        "bridge_spam",
+        "bridge_spam"
+      ],
+      "total_env_steps": 2000000,
+      "rollout_steps": 128,
+      "update_epochs": 4,
+      "minibatch_size": 256,
+      "lr": 0.001,
+      "anneal_lr": true,
+      "gamma": 0.995,
+      "gae_lambda": 0.95,
+      "clip_coef": 0.2,
+      "max_grad_norm": 0.5,
+      "loss_weights": {
+        "value": 0.5,
+        "entropy": 0.01,
+        "win": 0.1,
+        "elixir": 0.05
+      },
+      "policy_head_init_gain": 0.01,
+      "torch_threads": 8,
+      "seed": 0,
+      "eval": {
+        "opponents": [
+          "passive",
+          "random",
+          "bridge_spam",
+          "heavy_beatdown"
+        ],
+        "n_envs": 8,
+        "matches_per_env": 4,
+        "greedy": true,
+        "baseline": true
+      },
+      "print_every": 5,
+      "save_every": 10,
+      "log_window": 100,
+      "ablation": 1,
+      "name": "ppo_s1",
+      "run_name": "ablation{N}_{name}_seed{S}",
+      "out_dir": "runs/",
+      "export_dir": null,
+      "export_tag": null
+    },
+    "env_steps": 501760,
+    "updates": 490,
+    "snapshot_of": "runs/ablation1_ppo_s1_seed0/snap_500k.pt",
+    "finished": false,
+    "opponents": [
+      "passive",
+      "passive",
+      "passive",
+      "passive",
+      "random",
+      "random",
+      "bridge_spam",
+      "bridge_spam"
+    ]
+  },
+  "evaluation": {
+    "protocol": "8 envs x 4 matches per opponent, argmax actions as served",
+    "trained": [
+      {
+        "opponent": "passive",
+        "matches": 32,
+        "wins": 12,
+        "losses": 20,
+        "draws": 0,
+        "win_rate": 0.375,
+        "mean_crowns_for": 0.375,
+        "mean_crowns_against": 0.625,
+        "play_rate": 0.088,
+        "greedy": true,
+        "troops_blanked": false
+      },
+      {
+        "opponent": "random",
+        "matches": 32,
+        "wins": 22,
+        "losses": 10,
+        "draws": 0,
+        "win_rate": 0.6875,
+        "mean_crowns_for": 2.25,
+        "mean_crowns_against": 1.531,
+        "play_rate": 0.0796,
+        "greedy": true,
+        "troops_blanked": false
+      },
+      {
+        "opponent": "bridge_spam",
+        "matches": 32,
+        "wins": 16,
+        "losses": 15,
+        "draws": 1,
+        "win_rate": 0.5,
+        "mean_crowns_for": 0.719,
+        "mean_crowns_against": 0.812,
+        "play_rate": 0.0855,
+        "greedy": true,
+        "troops_blanked": false
+      },
+      {
+        "opponent": "heavy_beatdown",
+        "matches": 32,
+        "wins": 10,
+        "losses": 21,
+        "draws": 1,
+        "win_rate": 0.3125,
+        "mean_crowns_for": 0.469,
+        "mean_crowns_against": 1.0,
+        "play_rate": 0.0857,
+        "greedy": true,
+        "troops_blanked": false
+      }
+    ],
+    "blank_weight_baseline": [
+      {
+        "opponent": "passive",
+        "matches": 32,
+        "wins": 0,
+        "losses": 32,
+        "draws": 0,
+        "win_rate": 0.0,
+        "mean_crowns_for": 0.0,
+        "mean_crowns_against": 2.656,
+        "play_rate": 0.0308,
+        "greedy": true,
+        "troops_blanked": false
+      },
+      {
+        "opponent": "random",
+        "matches": 32,
+        "wins": 4,
+        "losses": 28,
+        "draws": 0,
+        "win_rate": 0.125,
+        "mean_crowns_for": 0.344,
+        "mean_crowns_against": 2.531,
+        "play_rate": 0.0295,
+        "greedy": true,
+        "troops_blanked": false
+      },
+      {
+        "opponent": "bridge_spam",
+        "matches": 32,
+        "wins": 5,
+        "losses": 27,
+        "draws": 0,
+        "win_rate": 0.1562,
+        "mean_crowns_for": 0.594,
+        "mean_crowns_against": 2.5,
+        "play_rate": 0.0409,
+        "greedy": true,
+        "troops_blanked": false
+      },
+      {
+        "opponent": "heavy_beatdown",
+        "matches": 32,
+        "wins": 4,
+        "losses": 28,
+        "draws": 0,
+        "win_rate": 0.125,
+        "mean_crowns_for": 0.531,
+        "mean_crowns_against": 2.594,
+        "play_rate": 0.0456,
+        "greedy": true,
+        "troops_blanked": false
+      }
+    ],
+    "troops_blanked": [
+      {
+        "opponent": "passive",
+        "matches": 32,
+        "wins": 12,
+        "losses": 20,
+        "draws": 0,
+        "win_rate": 0.375,
+        "mean_crowns_for": 0.375,
+        "mean_crowns_against": 0.625,
+        "play_rate": 0.088,
+        "greedy": true,
+        "troops_blanked": true
+      },
+      {
+        "opponent": "random",
+        "matches": 32,
+        "wins": 21,
+        "losses": 11,
+        "draws": 0,
+        "win_rate": 0.6562,
+        "mean_crowns_for": 2.25,
+        "mean_crowns_against": 1.625,
+        "play_rate": 0.0797,
+        "greedy": true,
+        "troops_blanked": true
+      },
+      {
+        "opponent": "bridge_spam",
+        "matches": 32,
+        "wins": 16,
+        "losses": 15,
+        "draws": 1,
+        "win_rate": 0.5,
+        "mean_crowns_for": 0.719,
+        "mean_crowns_against": 0.812,
+        "play_rate": 0.0854,
+        "greedy": true,
+        "troops_blanked": true
+      },
+      {
+        "opponent": "heavy_beatdown",
+        "matches": 32,
+        "wins": 10,
+        "losses": 21,
+        "draws": 1,
+        "win_rate": 0.3125,
+        "mean_crowns_for": 0.469,
+        "mean_crowns_against": 1.0,
+        "play_rate": 0.0856,
+        "greedy": true,
+        "troops_blanked": true
+      }
+    ]
+  }
+}
