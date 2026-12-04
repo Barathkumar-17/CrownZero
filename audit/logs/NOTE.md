@@ -1,1 +1,1 @@
-Note: these win rates are from an earlier quick run (`--fast`, 2 to 6 episodes per row, commit 73c971a) on the old simulator with the old 888,521-parameter net. They are not results for the current 1,742,593-parameter model below, and too few games to compare runs.
+Note: these win rates are from an earlier quick run (`--fast`, 2 to 6 episodes per row, commit 73c971a) on the old simulator with the old 888,521-parameter net. They are not results for the current 1,742,593-parameter model, and too few games to compare runs.
