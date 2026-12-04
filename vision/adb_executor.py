@@ -68,7 +68,7 @@ def screen_size():
 def fresh_state():
     """Extract from a new screenshot, so this works while state_extractor.py is recording."""
     import cv2, numpy as np
-    from state_extractor import Extractor
+    from vision.state_extractor import Extractor
     png = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, check=True).stdout
     im = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
     if im is None:

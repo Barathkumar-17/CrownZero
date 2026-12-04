@@ -1,7 +1,7 @@
 """Ground truth read by eye from Training Camp recordings. Run: python3 -m pytest vision
 fixtures/ holds seven frames blacked out except for the boxes the readers use (no player names), so a fresh clone is tested too.
 The full recordings show the player account and are not committed; tests that need them skip."""
-import json, sys
+import json, subprocess, sys
 from pathlib import Path
 import cv2, numpy as np, pytest
 sys.path.insert(0, str(Path(__file__).parent))
@@ -188,6 +188,16 @@ def test_screen_size_errors_are_clear(monkeypatch):
     monkeypatch.setattr(adb_executor.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError()))
     with pytest.raises(RuntimeError, match="not installed"):
         adb_executor.screen_size()
+
+
+def test_live_check_works_when_imported_as_a_package():
+    # in a new process: this file puts vision/ on the path, which would hide a bare import
+    code = ("import subprocess, pathlib; from vision import adb_executor as a\n"
+            "png = pathlib.Path('vision/fixtures/locked_0020.png').read_bytes()\n"
+            "a.subprocess.run = lambda *x, **k: subprocess.CompletedProcess(x, 0, png)\n"
+            "print(a.fresh_state()['cards'][0])")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=HERE.parent)
+    assert r.returncode == 0 and r.stdout.strip() in LOCKED, r.stderr
 
 
 def test_live_never_taps_when_refused(monkeypatch):

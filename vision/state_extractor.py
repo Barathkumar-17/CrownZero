@@ -261,7 +261,7 @@ def overlay(im):
 
 
 def live(out, max_s=170.0):
-    from phone_capture import PhoneCapture
+    from vision.phone_capture import PhoneCapture
     out = Path(out)
     (out / "frames").mkdir(parents=True, exist_ok=False)
     cap, ex, rows, ms = PhoneCapture(), Extractor(), [], []
