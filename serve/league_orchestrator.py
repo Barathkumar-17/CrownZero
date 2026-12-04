@@ -16,11 +16,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Protocol
+
+logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -258,7 +261,7 @@ class _ClientSlot:
             try:
                 await self.ws.close()
             except Exception:
-                pass
+                logger.debug("ignored error", exc_info=True)
 
 
 class BroadcastHub:
@@ -399,7 +402,7 @@ class LiveOrchestrator:
             try:
                 old_source.close()
             except Exception:
-                pass
+                logger.debug("ignored error", exc_info=True)
             return {"type": "control_ack", "ok": True, "source": self._active_source_name, "switched": True}
 
     async def step_once(self) -> dict[str, Any] | None:
@@ -469,7 +472,7 @@ class LiveOrchestrator:
                     except Exception:
                         break
         except Exception:
-            pass
+            logger.debug("ignored error", exc_info=True)
         finally:
             self.hub.unregister(ws)
 
@@ -528,7 +531,7 @@ class LiveOrchestrator:
         try:
             self._source.close()
         except Exception:
-            pass
+            logger.debug("ignored error", exc_info=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -560,6 +563,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--max-ticks", type=int, default=None, help="optional tick limit for smoke runs")
     args = parser.parse_args(argv)
+
+    from serve.preflight import missing_model, missing_tools
+
+    problem = missing_model(args.checkpoint)
+    if problem is None and args.source in ("usb_phone", "phone"):
+        problem = missing_tools()
+    if problem:
+        print(f"[league_orchestrator] {problem}", file=sys.stderr)
+        return 2
 
     engine = PolicyEngine(
         checkpoint=args.checkpoint,

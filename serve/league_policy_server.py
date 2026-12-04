@@ -20,6 +20,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import sys
 import time
@@ -30,6 +31,8 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn as nn
+
+logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -408,6 +411,7 @@ async def _serve_ws(engine: PolicyEngine, host: str, port: int) -> None:
             except ContractError as exc:
                 await ws.send(json.dumps({"error": "contract_error", "detail": str(exc)}))
             except Exception as exc:
+                logger.debug("inference failed", exc_info=True)
                 await ws.send(json.dumps({"error": type(exc).__name__, "detail": str(exc)}))
 
     async with serve(handler, host, port, origins=allowed_origins()):
@@ -468,6 +472,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8766)
     args = parser.parse_args(argv)
+
+    from serve.preflight import missing_model
+
+    problem = missing_model(args.checkpoint)
+    if problem:
+        print(f"[policy_server] {problem}", file=sys.stderr)
+        return 2
 
     if args.self_test:
         summary = run_self_test(
