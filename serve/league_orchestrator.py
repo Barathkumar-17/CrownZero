@@ -44,6 +44,7 @@ SOURCE_ALIASES = {
 
 
 def canonicalize_source_name(name: str) -> str:
+    """Map a source name or alias (for example ``phone`` or ``sim``) to its canonical name, or raise ValueError."""
     key = str(name).strip().lower()
     if key not in SOURCE_ALIASES:
         raise ValueError(f"unsupported source {name!r}; expected one of {list(VALID_SOURCES)}")
@@ -232,6 +233,7 @@ class _ClientSlot:
         self.sent_frames = 0
 
     def enqueue(self, payload: str) -> None:
+        """Keep only the newest payload for this client; an unsent older one is dropped and counted."""
         if self._closed:
             return
         if self._latest is not None:
@@ -240,10 +242,12 @@ class _ClientSlot:
         self._wakeup.set()
 
     def stop(self) -> None:
+        """Stop the drain loop and ignore further payloads."""
         self._closed = True
         self._wakeup.set()
 
     async def drain_loop(self) -> None:
+        """Send the latest payload whenever one is waiting. A send error or timeout closes this client."""
         try:
             while not self._closed:
                 await self._wakeup.wait()
@@ -273,9 +277,11 @@ class BroadcastHub:
 
     @property
     def client_count(self) -> int:
+        """Number of connected clients."""
         return len(self._clients)
 
     def register(self, ws: Any) -> _ClientSlot:
+        """Add a client and start its drain task."""
         slot = _ClientSlot(ws, send_timeout_s=self.send_timeout_s)
         task = asyncio.create_task(slot.drain_loop())
         self._clients[ws] = (slot, task)
@@ -283,6 +289,7 @@ class BroadcastHub:
         return slot
 
     def unregister(self, ws: Any) -> None:
+        """Remove a client and cancel its drain task."""
         entry = self._clients.pop(ws, None)
         if entry is None:
             return
@@ -297,6 +304,7 @@ class BroadcastHub:
             slot.enqueue(payload)
 
     async def close_all(self) -> None:
+        """Stop and close every client."""
         entries = list(self._clients.values())
         self._clients.clear()
         for slot, task in entries:
@@ -360,6 +368,7 @@ class LiveOrchestrator:
 
     @property
     def active_source_name(self) -> str:
+        """Canonical name of the state source now in use."""
         return self._active_source_name
 
     def status_snapshot(self) -> dict[str, Any]:

@@ -47,6 +47,7 @@ MOCK_VISION_CMD = [PY, "-m", "serve.mock_publisher"]
 
 @dataclass(frozen=True)
 class FrameResult:
+    """Outcome of one bounded frame read: the frame to use, whether it is a stale reuse, and why."""
     frame: StateFrame | None
     stale: bool
     reason: str
@@ -60,6 +61,7 @@ class FrameFallback:
         self.last_valid: StateFrame | None = None
 
     def offer(self, raw: Any) -> FrameResult:
+        """Validate ``raw``; keep it if valid, otherwise fall back to the last valid frame."""
         try:
             frame = Validators.validate_state_message(raw)
         except ContractError as e:
@@ -70,6 +72,7 @@ class FrameFallback:
         return FrameResult(frame, stale=False, reason="fresh")
 
     async def next_frame(self, recv: Callable[[], Awaitable[Any]]) -> FrameResult:
+        """Wait at most ``timeout_s`` for ``recv()``, then validate. A timeout or error falls back to the last valid frame."""
         try:
             raw = await asyncio.wait_for(recv(), timeout=self.timeout_s)
         except asyncio.TimeoutError:
@@ -84,6 +87,7 @@ class FrameFallback:
 
 @dataclass
 class Child:
+    """One supervised process and its restart bookkeeping."""
     name: str
     argv: list[str]
     proc: subprocess.Popen | None = None
@@ -96,6 +100,7 @@ class Child:
 
 
 class Supervisor:
+    """Runs the serving processes, restarts any that exit, and stops them all on shutdown."""
     def __init__(
         self,
         children: dict[str, list[str]],
@@ -180,6 +185,7 @@ class Supervisor:
             self.shutdown()
 
     def shutdown(self, grace_s: float = 3.0) -> None:
+        """Send SIGTERM to every child, wait up to ``grace_s`` seconds, kill the rest and close their logs."""
         self._stopping = True
         self._stop.set()
         with self._lock:
