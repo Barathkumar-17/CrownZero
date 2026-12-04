@@ -9,7 +9,7 @@ CrownZero is a hackathon research project that runs on one laptop. This page say
 - **The phone is dry-run by default.** The orchestrators print the taps they would make. Real taps need `--live` (`serve.orchestrator`) or `--live-adb` (`serve.league_orchestrator`), and only go through `vision/adb_executor.py`, which re-checks that the move is legal on a fresh screenshot. The agent plays Training Camp only.
 - **No secrets.** The repository holds no keys or tokens, and the code reads none. `.env` and logs are in `.gitignore`.
 - **Safe model loading.** Checkpoints load with `torch.load(..., weights_only=True)`, so a model file cannot run code when it is read. The league policy server has no fallback to full pickle loading. A `model.pt` that sits next to a `manifest.json` must match the SHA-256 recorded there, or it is refused.
-- **Dependencies are pinned** in `requirements.txt`. Dependabot proposes updates, and CI runs `pip-audit` (informational).
+- **Dependencies are pinned** in `requirements.txt`. Dependabot proposes updates. `pip-audit -r requirements.txt` checks them for known vulnerabilities.
 
 ## Not covered
 

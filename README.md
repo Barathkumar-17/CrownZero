@@ -222,7 +222,7 @@ ruff check .                  # lint: syntax errors, undefined names, unused imp
 python scripts/bench_sim.py   # simulator speed, not part of the test suite
 ```
 
-CI (`.github/workflows/tests.yml`) runs pytest on Linux and Windows, ruff on Linux and `pip-audit` (informational). Pytest and ruff are configured in `pyproject.toml`. Not covered yet: the dashboard has no JavaScript tests, and there is no coverage report. Tests that need torch run on CPU. The phone path (`vision/`, `adb`) is tested on recorded frames, not on a live device.
+CI (`.github/workflows/tests.yml`) runs pytest on Linux and Windows. Run `ruff check .` yourself: it passes today, but CI does not run it yet. Pytest and ruff are configured in `pyproject.toml`. Not covered yet: the dashboard has no JavaScript tests, and there is no coverage report. Tests that need torch run on CPU. The phone path (`vision/`, `adb`) is tested on recorded frames, not on a live device.
 
 ## Rules we hold ourselves to
 
