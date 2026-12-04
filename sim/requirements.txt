@@ -1,5 +1,0 @@
-# simulator, Python 3.12: uv venv .venv && uv pip install --python .venv/bin/python -r sim/requirements.txt
-royalesim==0.1.66
-gymnasium==1.4.0
-numpy==2.5.5
-pytest

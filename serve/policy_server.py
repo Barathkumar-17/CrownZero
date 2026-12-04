@@ -5,6 +5,7 @@
 Model file: a TorchScript module, forward(spatial[1,56,16,12], global[1,20]) -> dict with
 card_logits [1,5], zone_logits [1,96] (or [1,5,96], one row per head-1 choice), win_logit [1], enemy_elixir [1] (0..10).
 spatial is 4 frames on the channel axis, oldest first; a new match starts with its first frame repeated 4 times.
+Load only model files from our own training: a TorchScript file is a program, and weights_only does not apply to it.
 """
 
 from __future__ import annotations

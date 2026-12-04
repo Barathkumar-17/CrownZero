@@ -104,7 +104,8 @@ def make_sim_env():
 
 
 SOURCES = {"usb_phone": PhoneSource, "local_sim": SimSource}
-assert set(SOURCES) == VALID_SOURCES
+if set(SOURCES) != VALID_SOURCES:
+    raise RuntimeError(f"sources {sorted(SOURCES)} do not match the contract's {sorted(VALID_SOURCES)}")
 
 
 class Orchestrator:

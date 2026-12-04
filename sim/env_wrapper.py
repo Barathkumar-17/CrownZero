@@ -61,7 +61,8 @@ class ClashEnv(gym.Env):
         ids = {r[name_at]: i for i, r in enumerate(rows)}
         self.deck = [ids[ENGINE_NAME.get(c["name"], c["name"].capitalize())] for c in CARDS]
         for c, k in zip(CARDS, self.deck, strict=True):
-            assert rows[k][cost_at] == c["cost"], f"{c['name']}: engine cost {rows[k][cost_at]} != schema {c['cost']}"
+            if rows[k][cost_at] != c["cost"]:
+                raise ValueError(f"{c['name']}: engine cost {rows[k][cost_at]} != schema {c['cost']}")
         self.card_of = {k: c for k, c in zip(self.deck, CARDS, strict=True)}
         box = gym.spaces.Box
         self.observation_space = gym.spaces.Dict({
