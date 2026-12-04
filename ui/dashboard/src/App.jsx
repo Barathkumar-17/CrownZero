@@ -23,9 +23,10 @@ export default function App() {
 
   return (
     <div className="app">
+      <a className="skip-link" href="#main">Skip to main content</a>
       <Sprite />
       <Sidebar state={sb} setState={setSb} tab={tab} onTab={setTab} status={status} />
-      <div className="main">
+      <main className="main" id="main" tabIndex={-1}>
         <Topbar title={tab === 'live' ? 'Live battle' : 'Proof of learning'} lastAt={frame?.at} status={status} />
         <div className="scroll">
           {tab === 'live' ? (
@@ -55,9 +56,9 @@ export default function App() {
               </div>
               <TowersCard towers={frame?.board?.towers} />
             </div>
-          ) : <Proof />}
+          ) : <><h1 className="sr-only">Proof of learning</h1><Proof /></>}
         </div>
-      </div>
+      </main>
     </div>
   )
 }
