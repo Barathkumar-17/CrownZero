@@ -16,11 +16,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, Protocol
+
+logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -41,6 +44,7 @@ SOURCE_ALIASES = {
 
 
 def canonicalize_source_name(name: str) -> str:
+    """Map a source name or alias (for example ``phone`` or ``sim``) to its canonical name, or raise ValueError."""
     key = str(name).strip().lower()
     if key not in SOURCE_ALIASES:
         raise ValueError(f"unsupported source {name!r}; expected one of {list(VALID_SOURCES)}")
@@ -229,6 +233,7 @@ class _ClientSlot:
         self.sent_frames = 0
 
     def enqueue(self, payload: str) -> None:
+        """Keep only the newest payload for this client; an unsent older one is dropped and counted."""
         if self._closed:
             return
         if self._latest is not None:
@@ -237,10 +242,12 @@ class _ClientSlot:
         self._wakeup.set()
 
     def stop(self) -> None:
+        """Stop the drain loop and ignore further payloads."""
         self._closed = True
         self._wakeup.set()
 
     async def drain_loop(self) -> None:
+        """Send the latest payload whenever one is waiting. A send error or timeout closes this client."""
         try:
             while not self._closed:
                 await self._wakeup.wait()
@@ -258,7 +265,7 @@ class _ClientSlot:
             try:
                 await self.ws.close()
             except Exception:
-                pass
+                logger.debug("ignored error", exc_info=True)
 
 
 class BroadcastHub:
@@ -270,9 +277,11 @@ class BroadcastHub:
 
     @property
     def client_count(self) -> int:
+        """Number of connected clients."""
         return len(self._clients)
 
     def register(self, ws: Any) -> _ClientSlot:
+        """Add a client and start its drain task."""
         slot = _ClientSlot(ws, send_timeout_s=self.send_timeout_s)
         task = asyncio.create_task(slot.drain_loop())
         self._clients[ws] = (slot, task)
@@ -280,6 +289,7 @@ class BroadcastHub:
         return slot
 
     def unregister(self, ws: Any) -> None:
+        """Remove a client and cancel its drain task."""
         entry = self._clients.pop(ws, None)
         if entry is None:
             return
@@ -294,6 +304,7 @@ class BroadcastHub:
             slot.enqueue(payload)
 
     async def close_all(self) -> None:
+        """Stop and close every client."""
         entries = list(self._clients.values())
         self._clients.clear()
         for slot, task in entries:
@@ -357,6 +368,7 @@ class LiveOrchestrator:
 
     @property
     def active_source_name(self) -> str:
+        """Canonical name of the state source now in use."""
         return self._active_source_name
 
     def status_snapshot(self) -> dict[str, Any]:
@@ -399,7 +411,7 @@ class LiveOrchestrator:
             try:
                 old_source.close()
             except Exception:
-                pass
+                logger.debug("ignored error", exc_info=True)
             return {"type": "control_ack", "ok": True, "source": self._active_source_name, "switched": True}
 
     async def step_once(self) -> dict[str, Any] | None:
@@ -469,7 +481,7 @@ class LiveOrchestrator:
                     except Exception:
                         break
         except Exception:
-            pass
+            logger.debug("ignored error", exc_info=True)
         finally:
             self.hub.unregister(ws)
 
@@ -483,9 +495,11 @@ class LiveOrchestrator:
         """Start the WebSocket server and run the 2 Hz decision loop until stopped."""
         from websockets.asyncio.server import serve
 
+        from serve.ws_security import allowed_origins
+
         period = 1.0 / self.hz
         try:
-            async with serve(self._ws_handler, self.host, self.port) as server:
+            async with serve(self._ws_handler, self.host, self.port, origins=allowed_origins()) as server:
                 bound_port = self.port
                 if server.sockets:
                     bound_port = int(server.sockets[0].getsockname()[1])
@@ -526,7 +540,7 @@ class LiveOrchestrator:
         try:
             self._source.close()
         except Exception:
-            pass
+            logger.debug("ignored error", exc_info=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -558,6 +572,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--max-ticks", type=int, default=None, help="optional tick limit for smoke runs")
     args = parser.parse_args(argv)
+
+    from serve.preflight import missing_model, missing_tools
+
+    problem = missing_model(args.checkpoint)
+    if problem is None and args.source in ("usb_phone", "phone"):
+        problem = missing_tools()
+    if problem:
+        print(f"[league_orchestrator] {problem}", file=sys.stderr)
+        return 2
 
     engine = PolicyEngine(
         checkpoint=args.checkpoint,

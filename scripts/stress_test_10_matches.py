@@ -113,7 +113,7 @@ def _load_policy_model(repo_root: Path, checkpoint_path: Path):
     spec.loader.exec_module(module)
     build = getattr(module, "build_model", None)
     if not callable(build):
-        raise RuntimeError(f"ml/league_model.py does not define callable build_model()")
+        raise RuntimeError("ml/league_model.py does not define callable build_model()")
 
     model = build()
     if not isinstance(model, nn.Module):

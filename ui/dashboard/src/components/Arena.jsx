@@ -105,7 +105,7 @@ export default function Arena({ board, heat, zone, plays }) {
   const units = visibleUnits(board?.units || [])
   const allyCount = units.filter((u) => u.team === 'a').length
   const enemyCount = units.length - allyCount
-  const label = `Arena board with ${allyCount} ally units and ${enemyCount} enemy units${zone ? `, target zone row ${r} column ${c}` : ''}`
+  const label = `Battle arena with ${allyCount} ally and ${enemyCount} enemy units. ${zone ? `The policy places at row ${r + 1}, column ${c + 1} of the 8 by 12 grid on our half.` : 'No placement yet.'}`
   return (
     <div className="cr-arena" role="img" aria-label={label}>
       <Base />

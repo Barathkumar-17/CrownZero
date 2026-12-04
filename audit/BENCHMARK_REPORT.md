@@ -10,7 +10,9 @@
 | Ablation 4 | 0.0000 | -16.2281 | 2 |
 | Final Checkpoint | 0.3333 | -4.5374 | 6 |
 
-Source: C:\Users\maxil\.t3\scratch\2026-12-04-https-clash-of-commits-ieeerasvitc-fdb45197\clash-ai\audit\logs
+Note: these win rates are from an earlier quick run on the old simulator.
+
+Source: audit/logs
 
 ## This run
 
@@ -20,3 +22,5 @@ Source: C:\Users\maxil\.t3\scratch\2026-12-04-https-clash-of-commits-ieeerasvitc
 | p95_latency_ms | 16.429099952802062 |
 | smoke_loss_start | 43.353939056396484 |
 | smoke_loss_end | 0.001334457891061902 |
+
+Note: p95_latency_ms depends on the machine and the torch thread count. The 16.43 ms above is over the 15 ms budget. An earlier README figure of 7.95 ms has no recorded machine or log. Re-measure on the demo laptop and record the CPU and thread count before quoting a number.

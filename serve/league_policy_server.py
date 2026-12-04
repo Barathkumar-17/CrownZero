@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
+import logging
 import math
 import sys
 import time
@@ -29,6 +31,8 @@ from typing import Any
 import numpy as np
 import torch
 import torch.nn as nn
+
+logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -64,23 +68,39 @@ def _extract_state_dict(blob: Any) -> dict[str, torch.Tensor]:
     raise ValueError("checkpoint does not contain a valid PyTorch state_dict")
 
 
+def _verify_manifest_hash(checkpoint_path: Path) -> None:
+    """If a ``manifest.json`` sits next to ``model.pt``, the file must match its recorded SHA-256."""
+    manifest_path = checkpoint_path.parent / "manifest.json"
+    if checkpoint_path.name != "model.pt" or not manifest_path.is_file():
+        return
+    try:
+        expected = json.loads(manifest_path.read_text(encoding="utf-8")).get("checkpoint_sha256")
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"cannot read manifest {manifest_path}: {exc}") from exc
+    if not expected:
+        return
+    digest = hashlib.sha256(checkpoint_path.read_bytes()).hexdigest()
+    if digest != expected:
+        raise RuntimeError(
+            f"checkpoint {checkpoint_path} does not match {manifest_path.name} "
+            f"(sha256 {digest[:12]}..., expected {str(expected)[:12]}...). Refusing to load it."
+        )
+
+
 def _load_checkpoint_into_model(model: nn.Module, checkpoint_path: Path) -> None:
     if not checkpoint_path.is_file():
-        raise FileNotFoundError(f"checkpoint not found: {checkpoint_path}")
-    blob = None
-    last_exc: Exception | None = None
-    for kwargs in (
-        {"map_location": "cpu", "weights_only": True},
-        {"map_location": "cpu", "weights_only": False},
-        {"map_location": "cpu"},
-    ):
-        try:
-            blob = torch.load(checkpoint_path, **kwargs)
-            break
-        except Exception as exc:  # pragma: no cover - torch version compatibility
-            last_exc = exc
-    if blob is None:
-        raise RuntimeError(f"failed to read checkpoint {checkpoint_path}: {last_exc}")
+        raise FileNotFoundError(
+            f"checkpoint not found: {checkpoint_path}. "
+            "Try stable_release/v4-frozen/model.pt (untrained frontier-model initial weights (runs/v2_frontier_init.pt), 1,742,593 params, origin not yet confirmed, not a trained policy)."
+        )
+    _verify_manifest_hash(checkpoint_path)
+    # Plain weights only. A pickled checkpoint can run code when loaded, so there is no fallback.
+    try:
+        blob = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    except Exception as exc:
+        raise RuntimeError(
+            f"failed to read checkpoint {checkpoint_path} as plain weights (weights_only=True): {exc}"
+        ) from exc
 
     state = _extract_state_dict(blob)
     try:
@@ -381,6 +401,8 @@ class PolicyEngine:
 async def _serve_ws(engine: PolicyEngine, host: str, port: int) -> None:
     from websockets.asyncio.server import serve
 
+    from serve.ws_security import allowed_origins
+
     async def handler(ws):
         async for raw in ws:
             try:
@@ -389,9 +411,10 @@ async def _serve_ws(engine: PolicyEngine, host: str, port: int) -> None:
             except ContractError as exc:
                 await ws.send(json.dumps({"error": "contract_error", "detail": str(exc)}))
             except Exception as exc:
+                logger.debug("inference failed", exc_info=True)
                 await ws.send(json.dumps({"error": type(exc).__name__, "detail": str(exc)}))
 
-    async with serve(handler, host, port):
+    async with serve(handler, host, port, origins=allowed_origins()):
         print(
             f"[policy_server] listening on ws://{host}:{port} "
             f"(params={engine.parameter_count}, frame_stack={engine.frame_stack_size})",
@@ -449,6 +472,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8766)
     args = parser.parse_args(argv)
+
+    from serve.preflight import missing_model
+
+    problem = missing_model(args.checkpoint)
+    if problem:
+        print(f"[policy_server] {problem}", file=sys.stderr)
+        return 2
 
     if args.self_test:
         summary = run_self_test(

@@ -64,7 +64,7 @@ export default function Sidebar({ state, setState, tab, onTab, status }) {
       </nav>
       <div className="sb__foot" role="status" aria-live="polite" title={collapsed ? `Policy server: ${STATUS[status]}` : undefined}>
         <span className="sb__ico">{Icon.link}</span>
-        {!collapsed && <span><b>Policy server</b><em data-live={status === 'live'}>{STATUS[status]}</em></span>}
+        {!collapsed && <span><b>Policy server</b><em role="status" data-live={status === 'live'}>{STATUS[status]}</em></span>}
       </div>
       {!collapsed && <div className="sb__grip" tabIndex={0} onPointerDown={start} onKeyDown={onGripKeyDown} onDoubleClick={() => setState((v) => ({ ...v, w: 224 }))} role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuenow={Math.round(w)} aria-valuemin={MIN} aria-valuemax={MAX} />}
     </aside>

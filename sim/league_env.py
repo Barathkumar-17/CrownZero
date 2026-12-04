@@ -109,6 +109,7 @@ _FORMATIONS: dict[int, tuple[tuple[float, float], ...]] = {
 
 @dataclass(frozen=True)
 class CardSpec:
+    """One card of the locked deck: id, name, elixir cost, archetype and spawn data."""
     card_id: int
     name: str
     cost: int
@@ -327,10 +328,12 @@ class _Tower:
 
     @property
     def alive(self) -> bool:
+        """True while the unit has hit points left."""
         return self.hp > 0.0
 
     @property
     def hp_norm(self) -> float:
+        """Hit points as a fraction of the maximum (0 when dead)."""
         return 0.0 if self.hp <= 0.0 else self.hp / self.max_hp
 
 
@@ -397,6 +400,7 @@ class _PlayerState:
         ]
 
     def cycle_slot(self, hand_idx: int) -> int:
+        """Play the card in hand slot ``hand_idx``: it goes to the back of the queue and the next queued card takes the slot. Returns the played card id."""
         played_id = self.hand[hand_idx]
         self.queue.append(played_id)
         self.hand[hand_idx] = self.queue.popleft()
@@ -470,6 +474,7 @@ class ClashRoyaleEnv(gym.Env):
 
     @property
     def opponent(self) -> Any:
+        """The current opponent policy."""
         return self._opponent
 
     def set_opponent(self, opponent: Any) -> None:

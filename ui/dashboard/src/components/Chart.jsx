@@ -23,6 +23,8 @@ export default function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.to
   const Yf = (v) => 1 - (Math.min(hi, Math.max(lo, v)) - lo) / span
   const main = series[series.length - 1]
   const yt = ticks || [hi, lo]
+  const lastVal = main.data.length ? main.data[main.data.length - 1] : null
+  const desc = label ? `${label}. ${lastVal == null ? 'No data yet.' : `Latest ${fmt(lastVal)}.`} Last 30 seconds.` : undefined
   const poly = (d) => d.map((v, i) => `${(Xf(i, d.length) * 300).toFixed(1)},${(Yf(v) * 100).toFixed(1)}`).join(' ')
   const clip = main.data.length > 1
     ? `polygon(${Xf(0, main.data.length) * 100}% 100%, ${main.data.map((v, i) => `${(Xf(i, main.data.length) * 100).toFixed(2)}% ${(Yf(v) * 100).toFixed(2)}%`).join(', ')}, 100% 100%)`
@@ -49,7 +51,7 @@ export default function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.to
       {legend && <div className="chart__legend">{legend.map(([t, tone]) => <span key={t} className={`key key--${tone}`}>{t}</span>)}</div>}
       <div className={`chart__body${yt.length ? '' : ' no-y'}`} style={{ gridTemplateRows: `${h}px auto` }}>
         {yt.length > 0 && <div className="chart__y" aria-hidden="true">{yt.map((t, i) => <span key={i}>{fmt(t)}</span>)}</div>}
-        <div className="chart__plot" ref={ref} role="img" aria-label={label} tabIndex={0} onMouseMove={onMove} onMouseLeave={() => setHover(null)} onKeyDown={onKeyDown} onBlur={() => setHover(null)}>
+        <div className="chart__plot" ref={ref} role="img" aria-label={desc || label} tabIndex={0} onMouseMove={onMove} onMouseLeave={() => setHover(null)} onKeyDown={onKeyDown} onBlur={() => setHover(null)}>
           {yt.map((t, i) => <div key={i} className="chart__grid" aria-hidden="true" style={{ top: `${Yf(t) * 100}%` }} />)}
           <div className="chart__area" aria-hidden="true" style={{ clipPath: clip }} />
           <svg viewBox="0 0 300 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
