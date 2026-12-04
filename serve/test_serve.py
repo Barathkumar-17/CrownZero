@@ -269,3 +269,15 @@ def test_capture_restarts_when_the_link_goes_silent(monkeypatch):
         fresh += not cap.get(.1)[2]
     cap.close()
     assert fresh == 3 and len(started) >= 3
+
+
+def test_league_checkpoint_loads_and_acts(tmp_path):
+    from ml.league_model import ClashRoyaleNet
+
+    net = ClashRoyaleNet(variant="final")
+    ckpt = tmp_path / "league_final.pt"
+    torch.save({"variant": "final", "state_dict": net.state_dict()}, ckpt)
+    p = Policy(ckpt)
+    action = p.act(frame())
+    assert validate_action_message(action)["action_card_slot"] in range(5)
+    assert len(action["heatmap_8x12"]) == 8 and len(action["heatmap_8x12"][0]) == 12
