@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import json
 import subprocess
+import threading
 import time
 
 import numpy as np
@@ -32,7 +33,7 @@ ACTION_WAIT_S = 0.25     # no action by then = no play this tick
 RETRY_S = 2.0            # pause between attempts to start a source, e.g. until the phone is plugged in
 MAX_STALE_S = 2.0        # after this a frozen source publishes nothing
 # Browsers may only connect from the dashboard dev/preview servers; None = non-browser clients.
-ORIGINS = [None] + [f"http://{h}:{p}" for h in ("127.0.0.1", "localhost") for p in (4173, 5173)]
+ORIGINS = [None] + [f"http://{h}:{p}" for h in ("127.0.0.1", "localhost") for p in (4173, 5173, 8080)]  # 8080 = `python -m ui.dashboard`
 
 
 class PhoneSource:
@@ -48,6 +49,17 @@ class PhoneSource:
         self.cap, self.ex, self.misses, self.in_match = PhoneCapture(), Extractor(), 0, False
 
     def read(self) -> dict:
+        # FrameFallback abandons a read that runs past its budget, but the worker thread keeps going. Without this
+        # guard the next tick starts a second read that races it on self.ex / self.left / self.state / self.misses.
+        busy = self.__dict__.setdefault("_busy", threading.Lock())
+        if not busy.acquire(blocking=False):
+            raise TimeoutError("previous phone read still running")
+        try:
+            return self._read()
+        finally:
+            busy.release()
+
+    def _read(self) -> dict:
         im, ts, stale = self.cap.get(timeout=0.1)  # leaves room for extraction inside the 150 ms budget
         if stale:
             raise TimeoutError("no new phone frame")

@@ -545,22 +545,35 @@ def evaluate_final_checkpoint(
     budget: RunBudget,
     seed: int,
     final_loss: float,
+    domain_rand: bool = False,
 ) -> list[dict[str, Any]]:
-    """Evaluate the final checkpoint across clean + DomainRandomizationWrapper matches."""
+    """Evaluate the final checkpoint deterministically on clean simulator matches.
+
+    Every ablation sees the identical episode seeds and opponent schedule, with no
+    observation noise or action delay, so the comparison between ablations is fair.
+    Pass ``domain_rand=True`` only for a separate robustness study.
+
+    Actions come from ``model.select_action``, which decodes zone logits conditioned on the
+    chosen card slot (FiLM card conditioning) and applies the legal card/tile masks. Calling
+    ``model(sp, gv)`` with ``card_choice=None`` instead would feed a soft card mixture to the
+    zone decoder and evaluate a different policy than the one PPO trained.
+    """
     model, torch = _load_canonical_model(repo_root, checkpoint)
     opponents = ("passive", "bridge_spam", "heavy_beatdown", "random")
     rows: list[dict[str, Any]] = []
     wins: list[float] = []
     returns: list[float] = []
     total_steps = 0
+    recurrent = bool(getattr(model, "use_gru", False))
 
     with torch.inference_mode():
         for ep in range(budget.final_eval_episodes):
             ep_seed = seed + 7777 + ep * 41
             opp = _make_bot(opponents[ep % len(opponents)], ep_seed + 3)
             base_env = ClashRoyaleEnv(opponent=opp, seed=ep_seed)
-            use_dr = (ep % 2 == 1)
-            env = DomainRandomizationWrapper(base_env, seed=ep_seed) if use_dr else base_env
+            env = DomainRandomizationWrapper(base_env, seed=ep_seed) if domain_rand else base_env
+            if hasattr(model, "reset_hidden"):
+                model.reset_hidden()
 
             obs, info = env.reset(seed=ep_seed)
             frame_buf: deque[np.ndarray] = deque(
@@ -582,27 +595,26 @@ def evaluate_final_checkpoint(
                 card_mask = Validators.expected_card_mask(gvec)
                 tile_mask = ((spatial[13, 0::2, :] > 0.5) & (spatial[13, 1::2, :] > 0.5)).astype(np.uint8)
 
-                sp_t = torch.from_numpy(stacked[None, ...])
-                gv_t = torch.from_numpy(gvec[None, ...])
-                out = model(sp_t, gv_t)
-                card_logits = out["card_logits"].reshape(-1)
-                zone_logits = out["zone_logits"].reshape(-1)
-
-                cm_t = torch.from_numpy(card_mask.astype(np.bool_))
-                slot = int(torch.argmax(card_logits.masked_fill(~cm_t, -1e9)).item())
-                if slot > 0:
-                    cid = int(np.rint(float(gvec[4 + (slot - 1)])))
-                    is_spell = SPELL_BY_CARD_ID.get(cid, False)
-                    tm_flat = torch.from_numpy(tile_mask.reshape(-1).astype(np.bool_))
-                    if not is_spell and not bool(tm_flat.any()):
-                        slot = 0
-                        row, col = 0, 0
-                    else:
-                        masked_z = zone_logits if is_spell else zone_logits.masked_fill(~tm_flat, -1e9)
-                        z_idx = int(torch.argmax(masked_z).item())
-                        row, col = divmod(z_idx, Validators.TILE_MASK_SHAPE[1])
-                else:
+                decision = model.select_action(
+                    {
+                        "spatial_grid": stacked,
+                        "global_vector": gvec,
+                        "legal_card_mask": card_mask,
+                        "legal_tile_mask": tile_mask,
+                    },
+                    deterministic=True,
+                    use_internal_hidden=recurrent,
+                )
+                slot = int(decision["action_card_slot"])
+                row, col = (int(v) for v in decision["action_zone_xy"])
+                if slot < 0 or slot > 4 or not bool(card_mask[slot]):
+                    slot = 0
+                if slot == 0:
                     row, col = 0, 0
+                else:
+                    cid = int(np.rint(float(gvec[4 + (slot - 1)])))
+                    if not SPELL_BY_CARD_ID.get(cid, False) and not bool(tile_mask[row, col]):
+                        slot, row, col = 0, 0, 0
 
                 obs, reward, terminated, truncated, info = env.step(
                     {"action_card_slot": slot, "action_zone_xy": [row, col]}

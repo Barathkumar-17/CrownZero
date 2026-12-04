@@ -1,9 +1,12 @@
 """python -m pytest serve/test_serve.py -q   (no phone needed)"""
 import asyncio
 import json
+import re
 import socket
+import subprocess
 import sys
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -281,3 +284,155 @@ def test_league_checkpoint_loads_and_acts(tmp_path):
     action = p.act(frame())
     assert validate_action_message(action)["action_card_slot"] in range(5)
     assert len(action["heatmap_8x12"]) == 8 and len(action["heatmap_8x12"][0]) == 12
+
+
+def test_capture_worker_survives_a_crash_and_get_fails_loudly_if_it_dies(monkeypatch, capsys):
+    from vision import phone_capture as pc
+    monkeypatch.setattr(pc, "RESTART_S", .05, raising=False)
+    monkeypatch.setattr(pc, "W", 32)
+    monkeypatch.setattr(pc, "H", 32)
+    real, calls = pc.subprocess.Popen, []
+
+    def popen(cmd, **kw):
+        if cmd[0] == "adb":
+            calls.append(1)
+            if len(calls) == 1:
+                raise FileNotFoundError("adb")  # first start crashes the worker
+            return real([sys.executable, "-c", "import time; time.sleep(30)"], **kw)
+        return real([sys.executable, "-c", "import os, time; os.write(1, os.urandom(3072)); time.sleep(30)"], **kw)
+    monkeypatch.setattr(pc.subprocess, "Popen", popen)
+    cap, end = pc.PhoneCapture(), time.time() + 20
+    while cap.get(.1)[2] and time.time() < end:
+        pass
+    assert len(calls) >= 2 and cap.errors == 1 and "crashed, restarting" in capsys.readouterr().out
+    cap.close()
+    dead = pc.PhoneCapture.__new__(pc.PhoneCapture)  # a worker thread that is gone must not look like a quiet screen
+    vars(dead).update(_thread=SimpleNamespace(is_alive=lambda: False), _stop=False, last_error="boom")
+    with pytest.raises(RuntimeError, match="not running"):
+        dead.get()
+
+
+def test_failed_ffmpeg_start_does_not_leak_the_adb_process(monkeypatch):
+    from vision import phone_capture as pc
+    monkeypatch.setattr(pc, "RESTART_S", .02, raising=False)
+    real, recs = pc.subprocess.Popen, []
+
+    def popen(cmd, **kw):
+        if cmd[0] == "adb":
+            recs.append(real([sys.executable, "-c", "import time; time.sleep(30)"], **kw))
+            return recs[-1]
+        raise FileNotFoundError("ffmpeg")  # ffmpeg missing
+    monkeypatch.setattr(pc.subprocess, "Popen", popen)
+    cap, end = pc.PhoneCapture(), time.time() + 10
+    while len(recs) < 3 and time.time() < end:
+        time.sleep(.02)
+    cap.close()
+    time.sleep(.1)
+    assert len(recs) >= 3
+    assert all(r.poll() is not None for r in recs[:-1])  # every earlier adb process was killed, none orphaned
+
+
+def test_get_raises_after_repeated_capture_errors(monkeypatch):
+    from vision import phone_capture as pc
+    monkeypatch.setattr(pc, "RESTART_S", .01, raising=False)
+
+    def popen(cmd, **kw):
+        raise FileNotFoundError(cmd[0])
+    monkeypatch.setattr(pc.subprocess, "Popen", popen)
+    cap, end = pc.PhoneCapture(), time.time() + 10
+    while cap.bad_streak < pc.MAX_ERRORS and time.time() < end:
+        time.sleep(.02)
+    with pytest.raises(RuntimeError, match="in a row"):
+        cap.get(.01)
+    cap.close()
+
+
+def test_timed_out_phone_read_is_never_overlapped_by_the_next_one():
+    """A read FrameFallback gave up on is still running in its thread; the next tick must not start a second one."""
+    import threading
+    phone = orch.PhoneSource.__new__(orch.PhoneSource)
+    gate, inside, peak, now = threading.Event(), [], [0], [0]
+
+    def get(timeout):
+        now[0] += 1
+        peak[0] = max(peak[0], now[0])
+        inside.append(1)
+        gate.wait(5)  # a slow phone read
+        now[0] -= 1
+        return None, 0, True
+    vars(phone).update(cap=SimpleNamespace(get=get), misses=0, in_match=True)
+    first = threading.Thread(target=lambda: pytest.raises(TimeoutError, phone.read))
+    first.start()
+    while not inside:
+        time.sleep(.01)
+    with pytest.raises(TimeoutError, match="still running"):  # the next tick while the first read is stuck
+        phone.read()
+    assert len(inside) == 1 and peak[0] == 1
+    gate.set()
+    first.join(5)
+    with pytest.raises(TimeoutError, match="no new phone frame"):  # lock released: reads work again
+        phone.read()
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def readme_export():
+    """-> (code, path) of the README's blank-model export: python -c "...save('<path>')"."""
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    m = re.search(r"python -c \"([^\"]*?\.save\('([^']+)'\)[^\"]*)\"", readme)
+    assert m, "README.md has no python -c \"...save('<path>')\" export command"
+    return m.group(1), m.group(2)
+
+
+def test_readme_export_is_where_the_watchdog_policy_server_looks(tmp_path, monkeypatch):
+    """Follow the README: export the blank model, then start the policy server as the watchdog does."""
+    from serve import watchdogs
+
+    code, documented = readme_export()
+    paths = {(REPO_ROOT / documented).resolve(), (REPO_ROOT / "stable_release/policy.pt").resolve()}
+    for p in paths:
+        if p.exists():
+            pytest.skip(f"{p} already exists; not overwriting a real model")
+    with socket.socket() as s:
+        try:
+            s.bind(("127.0.0.1", 8766))
+        except OSError:
+            pytest.skip("port 8766 is in use; the policy server cannot bind it")
+    monkeypatch.delenv("POLICY_MODEL", raising=False)  # the server must use its own default
+
+    sup, log = None, tmp_path / "policy_server.log"
+    try:
+        r = subprocess.run([sys.executable, "-c", code], cwd=REPO_ROOT, capture_output=True, text=True, timeout=300)
+        assert r.returncode == 0, r.stderr
+        assert (REPO_ROOT / documented).exists(), f"export did not write {documented}"
+
+        sup = watchdogs.Supervisor({"policy_server": watchdogs.DEFAULT_CHILDREN["policy_server"]}, log_dir=tmp_path)
+        sup.start()
+        up_at, end = None, time.monotonic() + 20  # torch import and model warm-up are slow on CI
+        while time.monotonic() < end:
+            sup.check_once()
+            text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
+            child = sup.children["policy_server"]
+            if "Traceback" in text or child.restarts or child.history:
+                break
+            if up_at is None and " -> ws://127.0.0.1:8766" in text:
+                up_at, end = time.monotonic(), min(end, time.monotonic() + 1)  # stays up a moment longer
+            time.sleep(watchdogs.POLL_INTERVAL_S)
+        status = sup.status()["policy_server"]
+        text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
+        assert "Traceback" not in text and "FileNotFoundError" not in text, text
+        assert status["restarts"] == 0 and not sup.children["policy_server"].history, text
+        assert status["alive"], text
+        assert up_at is not None, f"policy server never reported it was serving:\n{text}"
+    finally:
+        procs = []
+        if sup is not None:
+            procs = [c.proc for c in sup.children.values() if c.proc is not None]
+            sup.shutdown(grace_s=1.0)
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=5)
+        for p in paths:
+            p.unlink(missing_ok=True)

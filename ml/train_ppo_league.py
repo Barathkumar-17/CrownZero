@@ -2,6 +2,23 @@
 
 CLI compatible with ml/colab/ablation_worker.ipynb:
     python ml/train_ppo_league.py --config <yaml> --out <dir>
+
+Frontier RL upgrades (all YAML-configurable, defaults in brackets):
+    - SPO policy loss (Xie et al., ICML 2024) [policy_loss_type: spo]; DAPO clip-higher +
+      dual-clip (Ye et al., AAAI 2020) [dual_clip]; vanilla PPO clip [clip].
+    - Forced-wait masking: policy gradient + card entropy only on ticks with a real choice;
+      decoupled card / zone entropy [zone_entropy_weight: 0.15] (KataCR 2024).
+    - Per-minibatch advantage normalisation, approx-KL early stop [target_kl: 0.02],
+      linear LR (-> 0.1x) and entropy (-> 0.25x) annealing.
+    - HL-Gauss dual-gamma critics [gamma_short: 0.95, gamma_long: 0.995, adv 0.3/0.7 blend],
+      falling back to Huber on a scalar value head.
+    - RAD / DrAC left-right equivariant mirror regularisation [mirror_coef: 0.1] (Laskin et al., 2020).
+    - BC warm start: critic warmup [critic_warmup_updates: 10, auto-scaled] + annealed kickstarting
+      KL-to-BC [kickstart_coef: 0.25 -> 0 over 40% of updates] (Vinyals et al., 2019; Schmitt et al., 2018).
+    - NashPG moving magnet KL in Stage 3 [magnet_kl_coef: 0.05, magnet_tau: 0.005].
+    - Live PFSP league: 55% latest self / 30% PFSP (1 - x)^2 / 15% scripted, opponents swapped only
+      at episode boundaries.
+    - AdamW(betas=(0.9, 0.99), eps=1e-5) + L2-Init regenerative regularisation [l2_init_coef: 1e-4].
 """
 
 from __future__ import annotations
@@ -9,13 +26,14 @@ from __future__ import annotations
 import argparse
 import copy
 import csv
+import math
 import os
 import random
 import re
 import sys
 from collections import deque
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import torch
@@ -192,17 +210,259 @@ class FrameStackManager:
         return self._buf.reshape(self.num_envs, self.frame_stack * SINGLE_FRAME_CHANNELS, 16, 12).copy()
 
 
+
+# ---------------------------------------------------------------------------
+# GPU-friendly spell lookup (replaces the per-row .cpu().tolist() Python loop).
+# ---------------------------------------------------------------------------
+
+_SPELL_LUT_SIZE = 256
+_SPELL_LUT_CPU: torch.Tensor | None = None
+_SPELL_LUT_BY_DEVICE: dict[str, torch.Tensor] = {}
+
+
+def _spell_lookup(device: torch.device | str) -> torch.Tensor:
+    """Precomputed boolean ``[256]`` card-id -> is_spell lookup tensor cached per device."""
+    global _SPELL_LUT_CPU
+    key = str(torch.device(device))
+    lut = _SPELL_LUT_BY_DEVICE.get(key)
+    if lut is None:
+        if _SPELL_LUT_CPU is None:
+            _SPELL_LUT_CPU = torch.tensor(
+                [bool(is_card_spell(cid)) for cid in range(_SPELL_LUT_SIZE)], dtype=torch.bool
+            )
+        lut = _SPELL_LUT_CPU.to(device)
+        _SPELL_LUT_BY_DEVICE[key] = lut
+    return lut
+
+
 def _spell_mask_for_slots(global_batch: torch.Tensor, slots: torch.Tensor) -> torch.Tensor:
-    hand_ids = torch.round(global_batch[:, 4:8]).to(torch.long).cpu().tolist()
-    slot_list = slots.cpu().tolist()
-    flags = []
-    for row_ids, slot in zip(hand_ids, slot_list):
-        if 1 <= int(slot) <= 4:
-            cid = int(row_ids[int(slot) - 1])
-            flags.append(is_card_spell(cid) if cid >= 0 else False)
+    """[B] bool: does the chosen slot (1..4) hold a spell card? Fully vectorised, no host sync."""
+    lut = _spell_lookup(global_batch.device)
+    hand_ids = torch.round(global_batch[:, 4:8]).to(torch.long)  # [B, 4]
+    slot = slots.to(device=global_batch.device, dtype=torch.long).reshape(-1)
+    is_hand_slot = (slot >= 1) & (slot <= 4)
+    col = (slot - 1).clamp(0, 3).unsqueeze(1)
+    card_id = hand_ids.gather(1, col).squeeze(1)
+    valid = is_hand_slot & (card_id >= 0) & (card_id < _SPELL_LUT_SIZE)
+    return lut[card_id.clamp(0, _SPELL_LUT_SIZE - 1)] & valid
+
+
+# ---------------------------------------------------------------------------
+# RAD / DrAC left-right equivariant mirroring (Laskin et al., NeurIPS 2020; Raileanu et al., 2021).
+# ---------------------------------------------------------------------------
+
+# global_vector princess-tower HP slots: ally (13 left, 14 right), enemy (16 left, 17 right).
+MIRROR_GLOBAL_SWAPS: tuple[tuple[int, int], ...] = ((13, 14), (16, 17))
+
+
+def _mirror_global_perm(dim: int, device: torch.device | str) -> torch.Tensor:
+    perm = list(range(dim))
+    for a, b in MIRROR_GLOBAL_SWAPS:
+        if a < dim and b < dim:
+            perm[a], perm[b] = perm[b], perm[a]
+    return torch.as_tensor(perm, dtype=torch.long, device=device)
+
+
+def mirror_zone_index(zone_act: torch.Tensor) -> torch.Tensor:
+    """Map tactical zone index ``12*r + c -> 12*r + (11 - c)``."""
+    z = zone_act.to(torch.long)
+    row = torch.div(z, TACTICAL_COLS, rounding_mode="floor")
+    col = z - row * TACTICAL_COLS
+    return row * TACTICAL_COLS + (TACTICAL_COLS - 1 - col)
+
+
+def mirror_zone_logits(zone_logits: torch.Tensor) -> torch.Tensor:
+    """Mirror ``[B, 96]`` zone logits / probabilities left-right on the 8x12 tactical grid."""
+    shape = zone_logits.shape
+    return zone_logits.reshape(*shape[:-1], NUM_ZONES // TACTICAL_COLS, TACTICAL_COLS).flip(-1).reshape(shape)
+
+
+def mirror_batch(
+    spatial: torch.Tensor,
+    glob: torch.Tensor,
+    card_mask: torch.Tensor | None,
+    tile_mask: torch.Tensor | None,
+    zone_act: torch.Tensor | None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
+    """Left-right mirror an observation/action batch.
+
+    - ``spatial [B, C, 16, 12]`` flipped along the column axis (dim=-1).
+    - ``glob [B, 20]`` with left/right princess tower HP swapped: (13, 14) and (16, 17).
+    - ``card_mask`` is invariant (hand cards do not move).
+    - ``tile_mask [B, 8, 12]`` (or flat ``[B, 96]``) flipped along columns.
+    - ``zone_act`` mapped ``12*r + c -> 12*r + (11 - c)``.
+    """
+    sp_m = spatial.flip(-1)
+    g_m = glob.index_select(-1, _mirror_global_perm(glob.shape[-1], glob.device))
+    tm_m: torch.Tensor | None = None
+    if tile_mask is not None:
+        if tile_mask.shape[-1] == NUM_ZONES:
+            tm_m = mirror_zone_logits(tile_mask)
         else:
-            flags.append(False)
-    return torch.tensor(flags, dtype=torch.bool, device=global_batch.device)
+            tm_m = tile_mask.flip(-1)
+    z_m = mirror_zone_index(zone_act) if zone_act is not None else None
+    return sp_m, g_m, card_mask, tm_m, z_m
+
+
+# ---------------------------------------------------------------------------
+# Losses: SPO / dual-clip / clip surrogates, masked KL, HL-Gauss critics, L2-Init.
+# ---------------------------------------------------------------------------
+
+POLICY_LOSS_TYPES = ("spo", "dual_clip", "clip")
+
+
+def policy_loss_per_sample(
+    ratio: torch.Tensor,
+    adv: torch.Tensor,
+    clip_eps: float,
+    loss_type: str = "spo",
+    clip_eps_high: float = 0.28,
+    dual_clip_c: float = 3.0,
+) -> torch.Tensor:
+    """Per-sample policy loss (to be minimised).
+
+    - ``spo`` (Xie et al., ICML 2024 Simple Policy Optimization):
+      ``-(r*A - |A| / (2*eps) * (r - 1)^2)``.
+    - ``dual_clip`` (DAPO clip-higher ``[1 - eps, 1 + 0.28]`` + Ye et al. AAAI 2020 dual clip):
+      for ``A < 0`` the objective is floored at ``c * A`` with ``c = 3``.
+    - ``clip``: vanilla PPO clipped surrogate.
+    """
+    kind = str(loss_type).strip().lower()
+    if kind == "spo":
+        return -(ratio * adv - (adv.abs() / (2.0 * clip_eps)) * (ratio - 1.0) ** 2)
+    if kind == "dual_clip":
+        clipped = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps_high)
+        obj = torch.min(ratio * adv, clipped * adv)
+        obj = torch.where(adv < 0, torch.max(obj, dual_clip_c * adv), obj)
+        return -obj
+    if kind in {"clip", "ppo"}:
+        clipped = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps)
+        return -torch.min(ratio * adv, clipped * adv)
+    raise ValueError(f"Unknown policy_loss_type {loss_type!r}; expected one of {POLICY_LOSS_TYPES}")
+
+
+def kl_from_logits(p_logits: torch.Tensor, q_logits: torch.Tensor) -> torch.Tensor:
+    """Row-wise ``KL(softmax(p) || softmax(q))`` that stays finite on -1e9 legal-masked logits."""
+    log_p = F.log_softmax(p_logits, dim=-1).clamp_min(-60.0)
+    log_q = F.log_softmax(q_logits, dim=-1).clamp_min(-60.0)
+    return (log_p.exp() * (log_p - log_q)).sum(dim=-1)
+
+
+def _masked_mean(values: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
+    w = weights.to(values.dtype)
+    return (values * w).sum() / w.sum().clamp_min(1.0)
+
+
+def _local_hl_gauss_ce(logits: torch.Tensor, returns: torch.Tensor) -> torch.Tensor:
+    """Fallback HL-Gauss symlog cross-entropy when the critic module exposes no ``.loss``."""
+    k = logits.shape[-1]
+    edges = torch.linspace(-5.0, 5.0, k + 1, dtype=logits.dtype, device=logits.device)
+    sigma = 0.75 * 10.0 / k
+    t = torch.sign(returns) * torch.log1p(returns.abs())
+    t = t.to(logits.dtype).clamp(-5.0, 5.0).unsqueeze(-1)
+    cdf = 0.5 * (1.0 + torch.erf((edges - t) / (sigma * math.sqrt(2.0))))
+    target = (cdf[..., 1:] - cdf[..., :-1]) / (cdf[..., -1:] - cdf[..., :1]).clamp_min(1e-8)
+    return -(target * F.log_softmax(logits, dim=-1)).sum(dim=-1).mean()
+
+
+def _hl_gauss_ce(model: torch.nn.Module, logits: torch.Tensor, returns: torch.Tensor) -> torch.Tensor:
+    head = getattr(model, "value_head", None)
+    loss_fn = getattr(head, "loss", None)
+    if callable(loss_fn):
+        return loss_fn(logits, returns)
+    return _local_hl_gauss_ce(logits, returns)
+
+
+def value_loss(
+    model: torch.nn.Module,
+    out: dict[str, torch.Tensor],
+    returns_short: torch.Tensor,
+    returns_long: torch.Tensor,
+    returns_blend: torch.Tensor,
+) -> torch.Tensor:
+    """HL-Gauss dual-gamma cross-entropy if categorical critics exist, else Huber on scalar value."""
+    if "value_short_logits" in out and "value_long_logits" in out:
+        return _hl_gauss_ce(model, out["value_short_logits"], returns_short) + _hl_gauss_ce(
+            model, out["value_long_logits"], returns_long
+        )
+    return F.smooth_l1_loss(out["value"].reshape(-1), returns_blend.reshape(-1))
+
+
+def _critic_outputs(model: ClashRoyaleNet, ctx: torch.Tensor) -> dict[str, torch.Tensor]:
+    """Critic outputs from the shared context (dual HL-Gauss if available, else scalar)."""
+    head = model.value_head
+    if hasattr(head, "logits") and hasattr(head, "decode"):
+        short_logits, long_logits = head.logits(ctx)
+        v_short, v_long, value = head.decode(short_logits, long_logits)
+        return {
+            "value_short_logits": short_logits,
+            "value_long_logits": long_logits,
+            "value_short": v_short.reshape(-1),
+            "value_long": v_long.reshape(-1),
+            "value": value.reshape(-1),
+        }
+    value = head(ctx).reshape(-1)
+    return {"value": value, "value_short": value, "value_long": value}
+
+
+def l2_init_penalty(model: torch.nn.Module, theta0: list[torch.Tensor]) -> torch.Tensor:
+    """Regenerative L2-Init regulariser ``sum ||theta - theta_0||^2`` (Kumar et al., 2023)."""
+    total: torch.Tensor | None = None
+    for p, p0 in zip(model.parameters(), theta0):
+        if not p.requires_grad:
+            continue
+        term = (p - p0).pow(2).sum()
+        total = term if total is None else total + term
+    if total is None:
+        return torch.zeros((), device=next(model.parameters()).device)
+    return total
+
+
+def snapshot_params(model: torch.nn.Module) -> list[torch.Tensor]:
+    """Detached clone of the parameters (theta_0 for L2-Init)."""
+    return [p.detach().clone() for p in model.parameters()]
+
+
+@torch.no_grad()
+def ema_update_(target: torch.nn.Module, source: torch.nn.Module, tau: float) -> None:
+    """In-place Polyak update ``target <- (1 - tau) * target + tau * source`` (NashPG moving magnet)."""
+    for pt, ps in zip(target.parameters(), source.parameters()):
+        pt.mul_(1.0 - tau).add_(ps.detach(), alpha=tau)
+    for bt, bs in zip(target.buffers(), source.buffers()):
+        bt.copy_(bs)
+
+
+def make_frozen_copy(model: torch.nn.Module) -> torch.nn.Module:
+    clone = copy.deepcopy(model).eval()
+    for p in clone.parameters():
+        p.requires_grad_(False)
+    return clone
+
+
+def compute_gae(
+    rewards: np.ndarray,
+    values: np.ndarray,
+    dones: np.ndarray,
+    next_value: np.ndarray,
+    gamma: float,
+    gae_lambda: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """GAE(gamma, lambda) over ``[T, N]`` buffers. Returns ``(advantages, returns)``."""
+    steps = rewards.shape[0]
+    advantages = np.zeros_like(rewards, dtype=np.float32)
+    last_gae = np.zeros(rewards.shape[1:], dtype=np.float32)
+    for t in range(steps - 1, -1, -1):
+        non_terminal = 1.0 - dones[t]
+        next_v = next_value if t == steps - 1 else values[t + 1]
+        delta = rewards[t] + gamma * next_v * non_terminal - values[t]
+        last_gae = delta + gamma * gae_lambda * non_terminal * last_gae
+        advantages[t] = last_gae
+    return advantages, advantages + values
+
+
+# ---------------------------------------------------------------------------
+# Factored action sampling / evaluation.
+# ---------------------------------------------------------------------------
 
 
 def _sample_factored_actions(
@@ -254,14 +514,43 @@ def _sample_factored_actions(
 
     is_play = (card_action > 0).to(card_logp.dtype)
     joint_logp = card_logp + is_play * zone_logp
-    value = model.value_head(ctx).squeeze(-1)
+    critic = _critic_outputs(model, ctx)
 
     return {
         "card_action": card_action,
         "zone_action": zone_action,
         "logp": joint_logp,
-        "value": value,
+        "value": critic["value"],
+        "value_short": critic["value_short"],
+        "value_long": critic["value_long"],
     }
+
+
+def _masked_policy_logits(
+    model: torch.nn.Module,
+    spatial: torch.Tensor,
+    global_vec: torch.Tensor,
+    card_mask: torch.Tensor,
+    tile_mask: torch.Tensor,
+    card_action: torch.Tensor,
+    use_legal_masks: bool,
+    spell_mask: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor]]:
+    """Forward pass returning legal-masked card logits, card-conditioned zone logits and raw outputs."""
+    out = model(spatial, global_vec, card_choice=card_action)
+    card_logits = out["card_logits"]
+    zone_logits = out["zone_logits"]
+    if use_legal_masks:
+        if spell_mask is None:
+            spell_mask = _spell_mask_for_slots(global_vec, card_action)
+        card_logits, zone_logits = apply_legal_masks(
+            card_logits,
+            zone_logits,
+            legal_card_mask=card_mask,
+            legal_tile_mask=tile_mask,
+            is_spell_mask=spell_mask,
+        )
+    return card_logits, zone_logits, out
 
 
 def _evaluate_factored_actions(
@@ -273,39 +562,52 @@ def _evaluate_factored_actions(
     card_action: torch.Tensor,
     zone_action: torch.Tensor,
     use_legal_masks: bool = True,
+    spell_mask: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
-    """Re-evaluate stored actions under current policy for PPO loss + aux heads."""
-    out = model(spatial, global_vec, card_choice=card_action)
-    card_logits = out["card_logits"]
-    zone_logits = out["zone_logits"]
-
-    if use_legal_masks:
-        spell_mask = _spell_mask_for_slots(global_vec, card_action)
-        card_logits, zone_logits = apply_legal_masks(
-            card_logits,
-            zone_logits,
-            legal_card_mask=card_mask,
-            legal_tile_mask=tile_mask,
-            is_spell_mask=spell_mask,
-        )
-
+    """Re-evaluate stored actions under the current policy for the PPO loss + aux heads."""
+    card_logits, zone_logits, out = _masked_policy_logits(
+        model, spatial, global_vec, card_mask, tile_mask, card_action, use_legal_masks, spell_mask
+    )
     card_dist = torch.distributions.Categorical(logits=card_logits)
     zone_dist = torch.distributions.Categorical(logits=zone_logits)
 
     card_logp = card_dist.log_prob(card_action)
     zone_logp = zone_dist.log_prob(zone_action)
     is_play = (card_action > 0).to(card_logp.dtype)
+    card_ent = card_dist.entropy()
+    zone_ent = zone_dist.entropy()
 
-    joint_logp = card_logp + is_play * zone_logp
-    entropy = card_dist.entropy() + is_play * zone_dist.entropy()
-
-    return {
-        "logp": joint_logp,
-        "entropy": entropy,
-        "value": out["value"].squeeze(-1),
-        "win_logit": out["win_logit"].squeeze(-1),
-        "enemy_elixir": out["enemy_elixir"].squeeze(-1),
+    result = {
+        "logp": card_logp + is_play * zone_logp,
+        "entropy": card_ent + is_play * zone_ent,
+        "card_entropy": card_ent,
+        "zone_entropy": zone_ent,
+        "is_play": is_play,
+        "card_logits": card_logits,
+        "zone_logits": zone_logits,
+        "value": out["value"].reshape(-1),
+        "win_logit": out["win_logit"].reshape(-1),
+        "enemy_elixir": out["enemy_elixir"].reshape(-1),
     }
+    for key in ("value_short_logits", "value_long_logits"):
+        if key in out:
+            result[key] = out[key]
+    return result
+
+
+def _policy_kl_terms(
+    p_card: torch.Tensor,
+    p_zone: torch.Tensor,
+    q_card: torch.Tensor,
+    q_zone: torch.Tensor,
+    is_play: torch.Tensor,
+    choice_weight: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Factored ``KL(p || q)`` = card KL (over decision ticks) + zone KL (over play ticks)."""
+    kl_card = kl_from_logits(p_card, q_card)
+    kl_zone = kl_from_logits(p_zone, q_zone)
+    card_term = _masked_mean(kl_card, choice_weight) if choice_weight is not None else kl_card.mean()
+    return card_term + _masked_mean(kl_zone, is_play)
 
 
 def _ppo_update(
@@ -322,41 +624,110 @@ def _ppo_update(
     max_grad_norm: float,
     use_legal_masks: bool,
     use_aux_heads: bool,
+    *,
+    policy_loss_type: str = "spo",
+    clip_eps_high: float = 0.28,
+    dual_clip_c: float = 3.0,
+    zone_entropy_weight: float = 0.15,
+    target_kl: float | None = 0.02,
+    mirror_coef: float = 0.0,
+    bc_anchor: torch.nn.Module | None = None,
+    kickstart_coef: float = 0.0,
+    magnet: torch.nn.Module | None = None,
+    magnet_kl_coef: float = 0.0,
+    theta0: list[torch.Tensor] | None = None,
+    l2_init_coef: float = 0.0,
+    critic_only: bool = False,
 ) -> dict[str, float]:
-    """Run clipped PPO minibatch epochs with optional auxiliary head losses."""
+    """Run PPO-family minibatch epochs.
+
+    Frontier additions: SPO / dual-clip surrogates, forced-wait masking of the policy gradient and
+    card entropy, decoupled zone entropy, per-minibatch advantage normalisation, approx-KL early
+    stopping, DrAC/RAD mirror regularisation, annealed kickstarting KL-to-BC, NashPG moving-magnet KL,
+    L2-Init, HL-Gauss dual-gamma critics and a critic-only warmup mode.
+    """
     model.train()
     total_samples = rollout["spatial"].shape[0]
-    adv = rollout["advantages"]
-    if total_samples > 1:
-        adv = (adv - adv.mean()) / (adv.std(unbiased=False) + 1e-8)
+    device = rollout["spatial"].device
+    adv_all = rollout["advantages"]
+    returns_blend = rollout["returns"]
+    returns_short = rollout.get("returns_short", returns_blend)
+    returns_long = rollout.get("returns_long", returns_blend)
+    if "has_choice" in rollout:
+        has_choice_all = rollout["has_choice"].to(torch.bool)
+    else:
+        has_choice_all = rollout["card_mask"][:, 1:].any(dim=-1)
 
-    losses, pg_losses, vf_losses, entropies = [], [], [], []
+    stats: dict[str, list[float]] = {
+        k: []
+        for k in (
+            "loss", "pg_loss", "vf_loss", "entropy", "approx_kl", "mirror_loss",
+            "kickstart_kl", "magnet_kl", "l2_init", "clipfrac",
+        )
+    }
     mb_size = max(1, min(minibatch_size, total_samples))
+    epochs_run = 0
+    early_stopped = False
 
-    for _ in range(ppo_epochs):
-        perm = torch.randperm(total_samples, device=rollout["spatial"].device)
+    for _epoch in range(ppo_epochs):
+        epochs_run += 1
+        epoch_kls: list[float] = []
+        perm = torch.randperm(total_samples, device=device)
         for start in range(0, total_samples, mb_size):
             idx = perm[start : start + mb_size]
+            sp_b = rollout["spatial"][idx]
+            gv_b = rollout["global_vec"][idx]
+            cm_b = rollout["card_mask"][idx]
+            tm_b = rollout["tile_mask"][idx]
+            ca_b = rollout["card_action"][idx]
+            za_b = rollout["zone_action"][idx]
+            ret_s, ret_l, ret_b = returns_short[idx], returns_long[idx], returns_blend[idx]
+
+            if critic_only:
+                # Critic warmup: trunk + actor frozen; only the value head(s) receive gradients.
+                with torch.no_grad():
+                    ctx = model.encode(sp_b, gv_b)["ctx"]
+                assert ctx is not None
+                critic = _critic_outputs(model, ctx.detach())
+                vf_loss = value_loss(model, critic, ret_s, ret_l, ret_b)
+                loss = value_coef * vf_loss
+                optimizer.zero_grad(set_to_none=True)
+                loss.backward()
+                head_params = [p for p in model.value_head.parameters() if p.grad is not None]
+                if head_params:
+                    torch.nn.utils.clip_grad_norm_(head_params, max_grad_norm)
+                optimizer.step()
+                stats["loss"].append(float(loss.detach().item()))
+                stats["vf_loss"].append(float(vf_loss.detach().item()))
+                continue
+
+            spell_b = _spell_mask_for_slots(gv_b, ca_b) if use_legal_masks else None
             ev = _evaluate_factored_actions(
-                model,
-                rollout["spatial"][idx],
-                rollout["global_vec"][idx],
-                rollout["card_mask"][idx],
-                rollout["tile_mask"][idx],
-                rollout["card_action"][idx],
-                rollout["zone_action"][idx],
-                use_legal_masks=use_legal_masks,
+                model, sp_b, gv_b, cm_b, tm_b, ca_b, za_b,
+                use_legal_masks=use_legal_masks, spell_mask=spell_b,
             )
+            hc = has_choice_all[idx].to(ev["logp"].dtype)
+            log_ratio = ev["logp"] - rollout["old_logp"][idx]
+            ratio = torch.exp(log_ratio)
 
-            ratio = torch.exp(ev["logp"] - rollout["old_logp"][idx])
-            mb_adv = adv[idx]
-            surr1 = ratio * mb_adv
-            surr2 = torch.clamp(ratio, 1.0 - clip_eps, 1.0 + clip_eps) * mb_adv
-            pg_loss = -torch.min(surr1, surr2).mean()
+            # Per-minibatch advantage normalisation over decision ticks only.
+            mb_adv = adv_all[idx]
+            sel = hc > 0.5
+            if int(sel.sum().item()) > 1:
+                ref = mb_adv[sel]
+                mb_adv = (mb_adv - ref.mean()) / (ref.std(unbiased=False) + 1e-8)
 
-            vf_loss = F.mse_loss(ev["value"], rollout["returns"][idx])
-            ent_mean = ev["entropy"].mean()
-            loss = pg_loss + value_coef * vf_loss - entropy_coef * ent_mean
+            pg_per = policy_loss_per_sample(
+                ratio, mb_adv, clip_eps, policy_loss_type, clip_eps_high=clip_eps_high, dual_clip_c=dual_clip_c
+            )
+            pg_loss = _masked_mean(pg_per, hc)
+
+            card_ent = _masked_mean(ev["card_entropy"], hc)
+            zone_ent = _masked_mean(ev["zone_entropy"], ev["is_play"])
+            ent = card_ent + zone_entropy_weight * zone_ent
+
+            vf_loss = value_loss(model, ev, ret_s, ret_l, ret_b)
+            loss = pg_loss + value_coef * vf_loss - entropy_coef * ent
 
             if use_aux_heads:
                 win_valid = rollout["win_valid"][idx] > 0.5
@@ -374,22 +745,86 @@ def _ppo_update(
                     )
                     loss = loss + aux_elixir_coef * ex_loss
 
+            # DrAC / RAD: pi(f(s)) should equal f(pi(s)) and V(f(s)) = V(s). Uses no ratio,
+            # so it is safe with the stored (un-mirrored) old_log_prob.
+            if mirror_coef > 0.0:
+                sp_m, gv_m, cm_m, tm_m, _ = mirror_batch(sp_b, gv_b, cm_b, tm_b, None)
+                card_m, zone_m, out_m = _masked_policy_logits(
+                    model, sp_m, gv_m, cm_m, tm_m, ca_b, use_legal_masks, spell_b
+                )
+                kl_mirror = _policy_kl_terms(
+                    ev["card_logits"].detach(),
+                    mirror_zone_logits(ev["zone_logits"].detach()),
+                    card_m,
+                    zone_m,
+                    ev["is_play"],
+                    hc,
+                )
+                mse_v_mirror = F.mse_loss(out_m["value"].reshape(-1), ev["value"].detach())
+                mirror_loss = kl_mirror + mse_v_mirror
+                loss = loss + mirror_coef * mirror_loss
+                stats["mirror_loss"].append(float(mirror_loss.detach().item()))
+
+            # Annealed kickstarting (Schmitt et al. 2018): KL(pi_BC || pi) on legal-masked logits.
+            if bc_anchor is not None and kickstart_coef > 0.0:
+                with torch.no_grad():
+                    a_card, a_zone, _ = _masked_policy_logits(
+                        bc_anchor, sp_b, gv_b, cm_b, tm_b, ca_b, use_legal_masks, spell_b
+                    )
+                ks_kl = _policy_kl_terms(a_card, a_zone, ev["card_logits"], ev["zone_logits"], ev["is_play"], hc)
+                loss = loss + kickstart_coef * ks_kl
+                stats["kickstart_kl"].append(float(ks_kl.detach().item()))
+
+            # NashPG moving magnet: KL(pi || pi_magnet).
+            if magnet is not None and magnet_kl_coef > 0.0:
+                with torch.no_grad():
+                    m_card, m_zone, _ = _masked_policy_logits(
+                        magnet, sp_b, gv_b, cm_b, tm_b, ca_b, use_legal_masks, spell_b
+                    )
+                mag_kl = _policy_kl_terms(ev["card_logits"], ev["zone_logits"], m_card, m_zone, ev["is_play"], hc)
+                loss = loss + magnet_kl_coef * mag_kl
+                stats["magnet_kl"].append(float(mag_kl.detach().item()))
+
+            if theta0 is not None and l2_init_coef > 0.0:
+                l2 = l2_init_penalty(model, theta0)
+                loss = loss + l2_init_coef * l2
+                stats["l2_init"].append(float(l2.detach().item()))
+
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)
             optimizer.step()
 
-            losses.append(float(loss.detach().item()))
-            pg_losses.append(float(pg_loss.detach().item()))
-            vf_losses.append(float(vf_loss.detach().item()))
-            entropies.append(float(ent_mean.detach().item()))
+            with torch.no_grad():
+                kl_per = (ratio - 1.0) - log_ratio
+                approx_kl = float(_masked_mean(kl_per, hc).item())
+                clipfrac = float(_masked_mean(((ratio - 1.0).abs() > clip_eps).to(hc.dtype), hc).item())
+            epoch_kls.append(approx_kl)
+            stats["loss"].append(float(loss.detach().item()))
+            stats["pg_loss"].append(float(pg_loss.detach().item()))
+            stats["vf_loss"].append(float(vf_loss.detach().item()))
+            stats["entropy"].append(float(ent.detach().item()))
+            stats["approx_kl"].append(approx_kl)
+            stats["clipfrac"].append(clipfrac)
 
-    return {
-        "loss": float(np.mean(losses)) if losses else 0.0,
-        "pg_loss": float(np.mean(pg_losses)) if pg_losses else 0.0,
-        "vf_loss": float(np.mean(vf_losses)) if vf_losses else 0.0,
-        "entropy": float(np.mean(entropies)) if entropies else 0.0,
-    }
+        if (
+            not critic_only
+            and target_kl is not None
+            and target_kl > 0.0
+            and epoch_kls
+            and float(np.mean(epoch_kls)) > target_kl
+        ):
+            early_stopped = True
+            break
+
+    summary = {k: (float(np.mean(v)) if v else 0.0) for k, v in stats.items()}
+    summary["epochs_run"] = float(epochs_run)
+    summary["early_stopped"] = float(early_stopped)
+    summary["critic_only"] = float(critic_only)
+    return summary
+
+
+EpisodeEndFn = Callable[[int, float], None]
 
 
 def _collect_rollout(
@@ -405,11 +840,24 @@ def _collect_rollout(
     ep_returns_running: np.ndarray,
     completed_returns: list[float],
     completed_wins: list[float],
+    *,
+    gamma_short: float | None = None,
+    gamma_long: float | None = None,
+    adv_short_weight: float = 0.3,
+    episode_end_fn: EpisodeEndFn | None = None,
 ) -> tuple[dict[str, torch.Tensor], dict[str, np.ndarray]]:
-    """Collect a vectorized rollout and compute GAE advantages and aux targets."""
+    """Collect a vectorised rollout and compute dual-gamma GAE advantages and aux targets.
+
+    ``episode_end_fn(env_idx, main_win)`` fires right after an env finishes an episode (it has
+    already auto-reset), which is the ONLY point where opponents may be swapped.
+    """
     model.eval()
     num_envs = vec_env.num_envs
     c_in = SINGLE_FRAME_CHANNELS * stack_mgr.frame_stack
+    g_short = float(gamma if gamma_short is None else gamma_short)
+    g_long = float(gamma if gamma_long is None else gamma_long)
+    w_short = float(adv_short_weight)
+    w_long = 1.0 - w_short
 
     buf_spatial = np.zeros((rollout_steps, num_envs, c_in, 16, 12), dtype=np.float32)
     buf_global = np.zeros((rollout_steps, num_envs, 20), dtype=np.float32)
@@ -418,7 +866,8 @@ def _collect_rollout(
     buf_card = np.zeros((rollout_steps, num_envs), dtype=np.int64)
     buf_zone = np.zeros((rollout_steps, num_envs), dtype=np.int64)
     buf_logp = np.zeros((rollout_steps, num_envs), dtype=np.float32)
-    buf_val = np.zeros((rollout_steps, num_envs), dtype=np.float32)
+    buf_val_s = np.zeros((rollout_steps, num_envs), dtype=np.float32)
+    buf_val_l = np.zeros((rollout_steps, num_envs), dtype=np.float32)
     buf_rew = np.zeros((rollout_steps, num_envs), dtype=np.float32)
     buf_done = np.zeros((rollout_steps, num_envs), dtype=np.float32)
     buf_elixir = np.zeros((rollout_steps, num_envs), dtype=np.float32)
@@ -459,7 +908,8 @@ def _collect_rollout(
         buf_card[t] = cards
         buf_zone[t] = zones
         buf_logp[t] = act_out["logp"].cpu().numpy()
-        buf_val[t] = act_out["value"].cpu().numpy()
+        buf_val_s[t] = act_out["value_short"].cpu().numpy()
+        buf_val_l[t] = act_out["value_long"].cpu().numpy()
 
         actions = [
             {
@@ -494,6 +944,8 @@ def _collect_rollout(
                 buf_win_valid[ep_step_starts[i] : t + 1, i] = 1.0
                 ep_returns_running[i] = 0.0
                 ep_step_starts[i] = t + 1
+                if episode_end_fn is not None:
+                    episode_end_fn(i, win_val)
 
         stacked = stack_mgr.step_update(next_obs["spatial_grid"], dones)
         obs = next_obs
@@ -503,39 +955,56 @@ def _collect_rollout(
             torch.from_numpy(stacked).to(device),
             torch.from_numpy(obs["global_vector"]).to(device),
         )
-        next_val = model.value_head(enc_last["ctx"]).squeeze(-1).cpu().numpy()
+        assert enc_last["ctx"] is not None
+        last_critic = _critic_outputs(model, enc_last["ctx"])
+        next_val_s = last_critic["value_short"].cpu().numpy()
+        next_val_l = last_critic["value_long"].cpu().numpy()
 
-    advantages = np.zeros((rollout_steps, num_envs), dtype=np.float32)
-    last_gae = np.zeros((num_envs,), dtype=np.float32)
-    for t in range(rollout_steps - 1, -1, -1):
-        non_terminal = 1.0 - buf_done[t]
-        next_v = next_val if t == rollout_steps - 1 else buf_val[t + 1]
-        delta = buf_rew[t] + gamma * next_v * non_terminal - buf_val[t]
-        last_gae = delta + gamma * gae_lambda * non_terminal * last_gae
-        advantages[t] = last_gae
-    returns = advantages + buf_val
+    adv_s, ret_s = compute_gae(buf_rew, buf_val_s, buf_done, next_val_s, g_short, gae_lambda)
+    adv_l, ret_l = compute_gae(buf_rew, buf_val_l, buf_done, next_val_l, g_long, gae_lambda)
+    advantages = (w_short * adv_s + w_long * adv_l).astype(np.float32)
+    returns = (w_short * ret_s + w_long * ret_l).astype(np.float32)
 
     flat_n = rollout_steps * num_envs
+
+    def _t(arr: np.ndarray, *shape: int) -> torch.Tensor:
+        return torch.from_numpy(np.ascontiguousarray(arr).reshape(flat_n, *shape)).to(device)
+
     batch = {
-        "spatial": torch.from_numpy(buf_spatial.reshape(flat_n, c_in, 16, 12)).to(device),
-        "global_vec": torch.from_numpy(buf_global.reshape(flat_n, 20)).to(device),
-        "card_mask": torch.from_numpy(buf_cm.reshape(flat_n, 5)).to(device),
-        "tile_mask": torch.from_numpy(buf_tm.reshape(flat_n, 8, 12)).to(device),
-        "card_action": torch.from_numpy(buf_card.reshape(flat_n)).to(device),
-        "zone_action": torch.from_numpy(buf_zone.reshape(flat_n)).to(device),
-        "old_logp": torch.from_numpy(buf_logp.reshape(flat_n)).to(device),
-        "advantages": torch.from_numpy(advantages.reshape(flat_n)).to(device),
-        "returns": torch.from_numpy(returns.reshape(flat_n)).to(device),
-        "win_target": torch.from_numpy(buf_win.reshape(flat_n)).to(device),
-        "win_valid": torch.from_numpy(buf_win_valid.reshape(flat_n)).to(device),
-        "elixir_target": torch.from_numpy(buf_elixir.reshape(flat_n)).to(device),
-        "elixir_valid": torch.from_numpy(buf_elixir_valid.reshape(flat_n)).to(device),
+        "spatial": _t(buf_spatial, c_in, 16, 12),
+        "global_vec": _t(buf_global, 20),
+        "card_mask": _t(buf_cm, 5),
+        "tile_mask": _t(buf_tm, 8, 12),
+        "card_action": _t(buf_card),
+        "zone_action": _t(buf_zone),
+        "old_logp": _t(buf_logp),
+        "advantages": _t(advantages),
+        "returns": _t(returns),
+        "returns_short": _t(ret_s.astype(np.float32)),
+        "returns_long": _t(ret_l.astype(np.float32)),
+        "has_choice": _t(buf_cm[..., 1:].any(axis=-1)),
+        "win_target": _t(buf_win),
+        "win_valid": _t(buf_win_valid),
+        "elixir_target": _t(buf_elixir),
+        "elixir_valid": _t(buf_elixir_valid),
     }
     return batch, obs
 
 
 class LeagueManager:
-    """Multi-agent self-play league: Main Agent vs 2 Exploiters + frozen snapshot pool."""
+    """Multi-agent self-play league with live PFSP (Vinyals et al., 2019).
+
+    Main-agent opponents are sampled per episode: ``p_latest`` (55%) frozen copy of the latest main,
+    ``p_pfsp`` (30%) prioritised fictitious self-play over frozen snapshots + exploiters weighted by
+    ``(1 - x)^2`` where ``x`` is the main agent's EMA win-rate against that opponent, and the
+    remainder (15%) scripted bots. ``env_opp_id`` tracks which opponent each env currently faces, and
+    opponents are only ever swapped in :meth:`on_episode_end` (never mid-episode).
+
+    ``snapshot_losses[k]`` is the EMA *loss rate of the main agent* against ``snapshots[k]``
+    (i.e. ``1 - x``), initialised at 0.5.
+    """
+
+    LATEST_ID = "latest"
 
     def __init__(
         self,
@@ -545,60 +1014,172 @@ class LeagueManager:
         device: torch.device,
         max_snapshots: int = 8,
         seed: int = 42,
+        num_envs: int = 0,
+        ema_alpha: float = 0.1,
+        p_latest: float = 0.55,
+        p_pfsp: float = 0.30,
     ) -> None:
         self.variant = variant
         self.frame_stack = frame_stack
         self.device = device
         self.max_snapshots = max(2, int(max_snapshots))
         self.rng = np.random.default_rng(seed)
+        self.ema_alpha = float(ema_alpha)
+        self.p_latest = float(p_latest)
+        self.p_pfsp = float(p_pfsp)
 
         self.exploiters: list[ClashRoyaleNet] = [
             build_model(variant=variant).to(device),
             build_model(variant=variant).to(device),
         ]
         self.exploiter_opts: list[torch.optim.Optimizer] = [
-            torch.optim.Adam(exp.parameters(), lr=lr, eps=1e-5) for exp in self.exploiters
+            torch.optim.AdamW(exp.parameters(), lr=lr, betas=(0.9, 0.99), eps=1e-5, weight_decay=0.0)
+            for exp in self.exploiters
         ]
+        self.exploiter_losses: list[float] = [0.5 for _ in self.exploiters]
         self.snapshots: list[dict[str, torch.Tensor]] = []
+        self.snapshot_ids: list[int] = []
         self.snapshot_losses: list[float] = []
+        self._next_snapshot_id = 0
+        self._snapshot_cache: dict[int, ClashRoyaleNet] = {}
+        self._latest_model: ClashRoyaleNet | None = None
+        self.env_opp_id: list[str] = ["scripted:passive" for _ in range(max(0, int(num_envs)))]
+        self.episodes_recorded = 0
+        self.swap_log: list[tuple[int, str, str]] = []  # (env_idx, old_id, new_id)
 
-    def add_snapshot(self, model: ClashRoyaleNet) -> None:
+    # -- pool management ---------------------------------------------------------------------
+
+    def add_snapshot(self, model: ClashRoyaleNet) -> int:
         state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        snap_id = self._next_snapshot_id
+        self._next_snapshot_id += 1
         self.snapshots.append(state)
+        self.snapshot_ids.append(snap_id)
         self.snapshot_losses.append(0.5)
         if len(self.snapshots) > self.max_snapshots:
             self.snapshots.pop(0)
+            old_id = self.snapshot_ids.pop(0)
             self.snapshot_losses.pop(0)
+            self._snapshot_cache.pop(old_id, None)
+        return snap_id
 
     def seed_exploiters_from(self, main_model: ClashRoyaleNet) -> None:
         """Clone current main weights into exploiter 0 while keeping exploiter 1 fresh."""
         state = {k: v.detach().cpu().clone() for k, v in main_model.state_dict().items()}
         self.exploiters[0].load_state_dict(state, strict=True)
 
-    def sample_opponent(self, seed: int) -> Any:
-        """Sample a league opponent: active exploiter, PFSP snapshot, or scripted bot."""
-        roll = float(self.rng.random())
-        if roll < 0.45:
-            idx = int(self.rng.integers(0, len(self.exploiters)))
-            clone = build_model(variant=self.variant).to("cpu")
-            clone.load_state_dict(
-                {k: v.detach().cpu().clone() for k, v in self.exploiters[idx].state_dict().items()},
-                strict=True,
+    def refresh_latest(self, model: ClashRoyaleNet) -> None:
+        """Freeze a CPU copy of the current main agent for 'latest self' opponents."""
+        clone = build_model(variant=self.variant).to("cpu")
+        clone.load_state_dict({k: v.detach().cpu().clone() for k, v in model.state_dict().items()}, strict=True)
+        self._latest_model = make_frozen_copy(clone)  # type: ignore[assignment]
+
+    def set_num_envs(self, num_envs: int, default_id: str = "scripted:passive") -> None:
+        self.env_opp_id = [default_id for _ in range(int(num_envs))]
+
+    # -- PFSP ----------------------------------------------------------------------------------
+
+    def _pfsp_candidates(self) -> list[tuple[str, float]]:
+        cands = [(f"snap:{sid}", loss) for sid, loss in zip(self.snapshot_ids, self.snapshot_losses)]
+        cands += [(f"exploiter:{k}", loss) for k, loss in enumerate(self.exploiter_losses)]
+        return cands
+
+    @staticmethod
+    def pfsp_weight(main_win_rate: float) -> float:
+        """AlphaStar f_hard: ``(1 - x)^2`` (+ small floor so solved opponents are revisited)."""
+        x = float(np.clip(main_win_rate, 0.0, 1.0))
+        return (1.0 - x) ** 2 + 1e-3
+
+    def pfsp_probs(self) -> tuple[list[str], np.ndarray]:
+        cands = self._pfsp_candidates()
+        ids = [c[0] for c in cands]
+        weights = np.asarray([self.pfsp_weight(1.0 - loss) for _, loss in cands], dtype=np.float64)
+        return ids, weights / weights.sum()
+
+    def record_result(self, opp_id: str, main_win: float) -> None:
+        """Live EMA update of the main agent's loss rate vs a league opponent."""
+        loss = 1.0 - float(np.clip(main_win, 0.0, 1.0))
+        a = self.ema_alpha
+        if opp_id.startswith("snap:"):
+            sid = int(opp_id.split(":", 1)[1])
+            if sid in self.snapshot_ids:
+                k = self.snapshot_ids.index(sid)
+                self.snapshot_losses[k] = (1.0 - a) * self.snapshot_losses[k] + a * loss
+        elif opp_id.startswith("exploiter:"):
+            k = int(opp_id.split(":", 1)[1])
+            if 0 <= k < len(self.exploiter_losses):
+                self.exploiter_losses[k] = (1.0 - a) * self.exploiter_losses[k] + a * loss
+        self.episodes_recorded += 1
+
+    # -- opponent construction -----------------------------------------------------------------
+
+    def _policy_opponent(self, net: ClashRoyaleNet) -> PolicyOpponent:
+        return PolicyOpponent(net, frame_stack=self.frame_stack, deterministic=False, device="cpu")
+
+    def _build_opponent(self, opp_id: str, seed: int) -> Any:
+        if opp_id == self.LATEST_ID:
+            assert self._latest_model is not None
+            return self._policy_opponent(self._latest_model)
+        if opp_id.startswith("snap:"):
+            sid = int(opp_id.split(":", 1)[1])
+            net = self._snapshot_cache.get(sid)
+            if net is None:
+                net = build_model(variant=self.variant).to("cpu")
+                net.load_state_dict(self.snapshots[self.snapshot_ids.index(sid)], strict=True)
+                net = make_frozen_copy(net)  # type: ignore[assignment]
+                self._snapshot_cache[sid] = net
+            return self._policy_opponent(net)
+        if opp_id.startswith("exploiter:"):
+            k = int(opp_id.split(":", 1)[1])
+            net = build_model(variant=self.variant).to("cpu")
+            net.load_state_dict(
+                {kk: v.detach().cpu().clone() for kk, v in self.exploiters[k].state_dict().items()}, strict=True
             )
-            clone.eval()
-            return PolicyOpponent(clone, frame_stack=self.frame_stack, deterministic=False, device="cpu")
-        if roll < 0.80 and self.snapshots:
-            # Prioritized Fictitious Self-Play (PFSP) weighting toward tougher snapshots.
-            priorities = np.asarray([max(0.1, 1.0 - s) ** 2 for s in self.snapshot_losses], dtype=np.float64)
-            probs = priorities / priorities.sum()
-            snap_idx = int(self.rng.choice(len(self.snapshots), p=probs))
-            clone = build_model(variant=self.variant).to("cpu")
-            clone.load_state_dict(self.snapshots[snap_idx], strict=True)
-            clone.eval()
-            return PolicyOpponent(clone, frame_stack=self.frame_stack, deterministic=False, device="cpu")
+            return self._policy_opponent(make_frozen_copy(net))  # type: ignore[arg-type]
+        kind = opp_id.split(":", 1)[1] if ":" in opp_id else "passive"
+        return _make_scripted_opponent(kind, seed=seed)
+
+    def sample_opponent_id(self) -> str:
+        """55% latest self, 30% PFSP, 15% scripted (latest-self share folds into PFSP until set)."""
+        roll = float(self.rng.random())
+        p_latest = self.p_latest if self._latest_model is not None else 0.0
+        p_pfsp = self.p_pfsp + (self.p_latest - p_latest)
+        if roll < p_latest:
+            return self.LATEST_ID
+        if roll < p_latest + p_pfsp:
+            ids, probs = self.pfsp_probs()
+            if ids:
+                return ids[int(self.rng.choice(len(ids), p=probs))]
         scripted_pool = ("passive", "aggro", "heavy")
-        chosen = scripted_pool[int(self.rng.integers(0, len(scripted_pool)))]
-        return _make_scripted_opponent(chosen, seed=seed)
+        return f"scripted:{scripted_pool[int(self.rng.integers(0, len(scripted_pool)))]}"
+
+    def sample_opponent_with_id(self, seed: int) -> tuple[Any, str]:
+        opp_id = self.sample_opponent_id()
+        return self._build_opponent(opp_id, seed), opp_id
+
+    def sample_opponent(self, seed: int) -> Any:
+        """Backward-compatible: sample a league opponent object."""
+        return self.sample_opponent_with_id(seed)[0]
+
+    # -- episode-boundary assignment -----------------------------------------------------------
+
+    def assign(self, vec_env: Any, env_idx: int, seed: int) -> str:
+        opp, opp_id = self.sample_opponent_with_id(seed)
+        if hasattr(opp, "reset"):
+            opp.reset()
+        vec_env.set_opponent(opp, env_idx=env_idx)
+        while len(self.env_opp_id) <= env_idx:
+            self.env_opp_id.append("scripted:passive")
+        old = self.env_opp_id[env_idx]
+        self.env_opp_id[env_idx] = opp_id
+        self.swap_log.append((env_idx, old, opp_id))
+        return opp_id
+
+    def on_episode_end(self, env_idx: int, main_win: float, vec_env: Any, seed: int) -> str:
+        """Record the finished episode's result, then (and only then) swap that env's opponent."""
+        if env_idx < len(self.env_opp_id):
+            self.record_result(self.env_opp_id[env_idx], main_win)
+        return self.assign(vec_env, env_idx, seed)
 
 
 @torch.inference_mode()
@@ -677,6 +1258,13 @@ def _slugify(name: str) -> str:
     slug = re.sub(r"[^a-zA-Z0-9]+", "_", name.strip().lower()).strip("_")
     return slug or "run"
 
+def _stage_scripted_opponent(stage: int, env_idx: int, seed: int) -> Any:
+    if stage == 1:
+        return _make_scripted_opponent("passive", seed=seed)
+    if stage == 2:
+        return _make_scripted_opponent("aggro" if env_idx % 2 == 0 else "heavy", seed=seed)
+    return _make_scripted_opponent(("passive", "aggro", "heavy")[env_idx % 3], seed=seed)
+
 
 def _assign_stage_opponents(
     vec_env: Any,
@@ -684,20 +1272,38 @@ def _assign_stage_opponents(
     league: LeagueManager | None,
     seed: int,
 ) -> None:
-    """Configure opponents on all sub-envs for Curriculum Stage 1, 2, or 3."""
+    """Configure opponents on ALL sub-envs at once.
+
+    Only safe right after a full ``vec_env.reset()``; during training opponents are swapped per env
+    at episode boundaries via the rollout ``episode_end_fn`` instead.
+    """
     for i in range(vec_env.num_envs):
-        if stage == 1:
-            opp = _make_scripted_opponent("passive", seed=seed + i)
-        elif stage == 2:
-            kind = "aggro" if (i % 2 == 0) else "heavy"
-            opp = _make_scripted_opponent(kind, seed=seed + i)
+        if stage == 3 and league is not None:
+            league.assign(vec_env, i, seed=seed + i)
         else:
-            if league is not None:
-                opp = league.sample_opponent(seed=seed + i)
-            else:
-                kind = ("passive", "aggro", "heavy")[i % 3]
-                opp = _make_scripted_opponent(kind, seed=seed + i)
-        vec_env.set_opponent(opp, env_idx=i)
+            vec_env.set_opponent(_stage_scripted_opponent(stage, i, seed + i), env_idx=i)
+
+
+def resolve_critic_warmup_updates(requested: int, total_updates: int) -> int:
+    """Scale the critic warmup down for tiny ``--fast`` / short budgets (<= 10% of updates)."""
+    requested = max(0, int(requested))
+    if requested == 0 or total_updates < 2:
+        return 0
+    return int(min(requested, max(1, total_updates // 10)))
+
+
+def kickstart_coef_at(update_idx: int, total_updates: int, coef0: float = 0.25, anneal_frac: float = 0.4) -> float:
+    """Linear decay ``coef0 -> 0`` over the first ``anneal_frac`` of updates (1-based ``update_idx``)."""
+    horizon = max(1.0, anneal_frac * float(total_updates))
+    progress = float(update_idx - 1) / horizon
+    return float(coef0 * max(0.0, 1.0 - progress))
+
+
+def anneal_linear(update_idx: int, total_updates: int, start: float, final_frac: float) -> float:
+    """Linear schedule ``start -> final_frac * start`` across the run (1-based ``update_idx``)."""
+    frac = float(update_idx - 1) / float(max(1, total_updates - 1))
+    frac = min(1.0, max(0.0, frac))
+    return float(start * (1.0 - (1.0 - final_frac) * frac))
 
 
 def train_ppo_league(
@@ -710,7 +1316,7 @@ def train_ppo_league(
     device_name: str | None = None,
     use_wandb: bool = True,
 ) -> dict[str, Any]:
-    """Run Curriculum PPO (+ optional Multi-Agent League Self-Play) from blank weights."""
+    """Run Curriculum PPO (+ optional Multi-Agent League Self-Play) from blank weights or a BC warm start."""
     from sim.league_env import VectorizedClashEnv
 
     seed = int(config.get("seed", 42))
@@ -737,6 +1343,29 @@ def train_ppo_league(
     aux_elixir_coef = float(config.get("aux_elixir_coef", 0.05))
     max_grad_norm = float(config.get("max_grad_norm", 0.5))
 
+    # Frontier PPO knobs (all overridable from YAML).
+    policy_loss_type = str(config.get("policy_loss_type", "spo")).strip().lower()
+    if policy_loss_type not in POLICY_LOSS_TYPES and policy_loss_type != "ppo":
+        raise ValueError(f"policy_loss_type must be one of {POLICY_LOSS_TYPES}, got {policy_loss_type!r}")
+    clip_eps_high = float(config.get("clip_eps_high", 0.28))
+    dual_clip_c = float(config.get("dual_clip_c", 3.0))
+    zone_entropy_weight = float(config.get("zone_entropy_weight", 0.15))
+    target_kl_raw = config.get("target_kl", 0.02)
+    target_kl = float(target_kl_raw) if target_kl_raw is not None else None
+    lr_final_frac = float(config.get("lr_final_frac", 0.1))
+    entropy_final_frac = float(config.get("entropy_final_frac", 0.25))
+    use_dual_gamma = bool(config.get("dual_gamma", True))
+    gamma_short = float(config.get("gamma_short", 0.95)) if use_dual_gamma else gamma
+    gamma_long = float(config.get("gamma_long", 0.995)) if use_dual_gamma else gamma
+    adv_short_weight = float(config.get("adv_short_weight", 0.3)) if use_dual_gamma else 0.5
+    mirror_coef = float(config.get("mirror_coef", 0.1)) if bool(config.get("use_mirror_aug", True)) else 0.0
+    kickstart_coef0 = float(config.get("kickstart_coef", 0.25))
+    kickstart_anneal_frac = float(config.get("kickstart_anneal_frac", 0.4))
+    magnet_tau = float(config.get("magnet_tau", 0.005))
+    magnet_kl_coef = float(config.get("magnet_kl_coef", 0.05))
+    l2_init_coef = float(config.get("l2_init_coef", 1e-4))
+    critic_warmup_requested = int(config.get("critic_warmup_updates", 10))
+
     use_legal_masks = bool(config.get("use_legal_masks", True))
     use_domain_rand = bool(config.get("use_domain_rand", False))
     use_aux_heads = bool(config.get("use_aux_heads", True))
@@ -756,11 +1385,23 @@ def train_ppo_league(
     out_path.mkdir(parents=True, exist_ok=True)
 
     model = build_model(variant=variant).to(device)
+    bc_anchor: torch.nn.Module | None = None
     if init_ckpt is not None:
         state = load_local_state_dict(init_ckpt)
         model.load_state_dict(state, strict=True)
+        # Frozen BC teacher for annealed kickstarting.
+        bc_anchor = make_frozen_copy(model)
 
-    optimizer = torch.optim.Adam(model.parameters(), lr=lr, eps=1e-5)
+    # L2-Init regenerative regularisation target theta_0.
+    theta0 = snapshot_params(model) if l2_init_coef > 0.0 else None
+    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, betas=(0.9, 0.99), eps=1e-5, weight_decay=0.0)
+    magnet_net: torch.nn.Module | None = None
+
+    steps_per_update = max(1, num_envs * rollout_steps)
+    total_updates = max(1, int(np.ceil(total_steps / steps_per_update)))
+    critic_warmup_updates = (
+        resolve_critic_warmup_updates(critic_warmup_requested, total_updates) if init_ckpt is not None else 0
+    )
 
     vec_env = VectorizedClashEnv(
         num_envs=num_envs,
@@ -785,8 +1426,32 @@ def train_ppo_league(
             lr=lr,
             device=device,
             seed=seed + 999,
+            num_envs=num_envs,
         )
         league.add_snapshot(model)
+
+    # Per-env opponent bookkeeping: opponents only change at episode boundaries.
+    stage = 1
+    env_stage = [1 for _ in range(num_envs)]
+    swap_counter = [0]
+
+    def _on_main_episode_end(env_idx: int, main_win: float) -> None:
+        swap_counter[0] += 1
+        opp_seed = seed + 100_003 + swap_counter[0]
+        if stage == 3 and league is not None:
+            league.on_episode_end(env_idx, main_win, vec_env, seed=opp_seed)
+        elif env_stage[env_idx] != stage:
+            vec_env.set_opponent(_stage_scripted_opponent(stage, env_idx, opp_seed), env_idx=env_idx)
+        env_stage[env_idx] = stage
+
+    exploiter_main_net: list[ClashRoyaleNet | None] = [None]
+
+    def _on_exploiter_episode_end(env_idx: int, _win: float) -> None:
+        net = exploiter_main_net[0]
+        if net is not None and exploiter_env is not None:
+            exploiter_env.set_opponent(
+                PolicyOpponent(net, frame_stack=frame_stack, deterministic=False, device="cpu"), env_idx=env_idx
+            )
 
     wb_run = None
     if use_wandb and any(k.startswith("WANDB_") for k in os.environ):  # wandb reads its own login from these
@@ -810,7 +1475,6 @@ def train_ppo_league(
 
     fieldnames = ["run_name", "step", "loss", "reward", "win_rate", "mean_return", "episodes"]
     best_win_rate = -1.0
-    stage = 1
     env_steps = 0
     update_idx = 0
     ep_returns_running = np.zeros(num_envs, dtype=np.float32)
@@ -818,9 +1482,7 @@ def train_ppo_league(
     completed_wins: list[float] = []
     last_eval = {"win_rate": 0.0, "mean_return": 0.0, "episodes": 0.0}
     last_loss = 0.0
-
-    steps_per_update = max(1, num_envs * rollout_steps)
-    total_updates = max(1, int(np.ceil(total_steps / steps_per_update)))
+    last_stats: dict[str, float] = {}
 
     with metrics_csv.open("w", newline="", encoding="utf-8") as mf:
         writer = csv.DictWriter(mf, fieldnames=fieldnames)
@@ -833,6 +1495,17 @@ def train_ppo_league(
 
         try:
             for update_idx in range(1, total_updates + 1):
+                lr_now = anneal_linear(update_idx, total_updates, lr, lr_final_frac)
+                ent_now = anneal_linear(update_idx, total_updates, entropy_coef, entropy_final_frac)
+                for group in optimizer.param_groups:
+                    group["lr"] = lr_now
+                critic_only = update_idx <= critic_warmup_updates
+                kick_now = (
+                    kickstart_coef_at(update_idx, total_updates, kickstart_coef0, kickstart_anneal_frac)
+                    if bc_anchor is not None
+                    else 0.0
+                )
+
                 rollout, obs = _collect_rollout(
                     vec_env=vec_env,
                     model=model,
@@ -846,6 +1519,10 @@ def train_ppo_league(
                     ep_returns_running=ep_returns_running,
                     completed_returns=completed_returns,
                     completed_wins=completed_wins,
+                    gamma_short=gamma_short,
+                    gamma_long=gamma_long,
+                    adv_short_weight=adv_short_weight,
+                    episode_end_fn=_on_main_episode_end,
                 )
                 env_steps += steps_per_update
 
@@ -857,39 +1534,60 @@ def train_ppo_league(
                     minibatch_size=minibatch_size,
                     clip_eps=clip_eps,
                     value_coef=value_coef,
-                    entropy_coef=entropy_coef,
+                    entropy_coef=ent_now,
                     aux_win_coef=aux_win_coef,
                     aux_elixir_coef=aux_elixir_coef,
                     max_grad_norm=max_grad_norm,
                     use_legal_masks=use_legal_masks,
                     use_aux_heads=use_aux_heads,
+                    policy_loss_type=policy_loss_type,
+                    clip_eps_high=clip_eps_high,
+                    dual_clip_c=dual_clip_c,
+                    zone_entropy_weight=zone_entropy_weight,
+                    target_kl=target_kl,
+                    mirror_coef=mirror_coef,
+                    bc_anchor=bc_anchor,
+                    kickstart_coef=kick_now,
+                    magnet=magnet_net if stage == 3 else None,
+                    magnet_kl_coef=magnet_kl_coef if stage == 3 else 0.0,
+                    theta0=theta0,
+                    l2_init_coef=l2_init_coef,
+                    critic_only=critic_only,
                 )
                 last_loss = ppo_stats["loss"]
+                last_stats = ppo_stats
+                if magnet_net is not None:
+                    ema_update_(magnet_net, model, magnet_tau)
 
-                # Stage 3 Multi-Agent League Self-Play: periodically train an Exploiter vs Main.
+                # Stage 3 Multi-Agent League Self-Play: snapshots, live PFSP and exploiters vs Main.
                 if stage == 3 and league is not None:
+                    league.refresh_latest(model)
                     if update_idx % league_snapshot_interval == 0:
                         league.add_snapshot(model)
                     if update_idx % league_exploiter_interval == 0:
                         exp_idx = (update_idx // league_exploiter_interval) % len(league.exploiters)
-                        frozen_main = copy.deepcopy(model).to("cpu").eval()
-                        main_opp = PolicyOpponent(
-                            frozen_main, frame_stack=frame_stack, deterministic=False, device="cpu"
-                        )
+                        exploiter_main_net[0] = make_frozen_copy(copy.deepcopy(model).to("cpu"))  # type: ignore[assignment]
                         if exploiter_env is None:
+                            n_exp = max(1, min(2, num_envs))
                             exploiter_env = VectorizedClashEnv(
-                                num_envs=max(1, min(2, num_envs)),
-                                opponent=main_opp,
+                                num_envs=n_exp,
+                                opponent=_make_scripted_opponent("passive", seed=seed + 5000),
                                 reward_config=reward_config,
                                 domain_rand=False,
                                 seed=seed + 5000,
                                 auto_reset=True,
                             )
+                            # Fresh envs: safe to assign a per-env frozen-main opponent before reset.
+                            for j in range(n_exp):
+                                exploiter_env.set_opponent(
+                                    PolicyOpponent(
+                                        exploiter_main_net[0], frame_stack=frame_stack, deterministic=False, device="cpu"
+                                    ),
+                                    env_idx=j,
+                                )
                             exploiter_stack = FrameStackManager(exploiter_env.num_envs, frame_stack=frame_stack)
                             exploiter_obs, _ = exploiter_env.reset(seed=seed + 5000)
                             exploiter_stack.reset_all(exploiter_obs["spatial_grid"])
-                        else:
-                            exploiter_env.set_opponent(main_opp)
                         assert exploiter_stack is not None and exploiter_obs is not None
                         exp_roll, exploiter_obs = _collect_rollout(
                             vec_env=exploiter_env,
@@ -904,6 +1602,10 @@ def train_ppo_league(
                             ep_returns_running=np.zeros(exploiter_env.num_envs, dtype=np.float32),
                             completed_returns=[],
                             completed_wins=[],
+                            gamma_short=gamma_short,
+                            gamma_long=gamma_long,
+                            adv_short_weight=adv_short_weight,
+                            episode_end_fn=_on_exploiter_episode_end,
                         )
                         _ppo_update(
                             model=league.exploiters[exp_idx],
@@ -913,20 +1615,24 @@ def train_ppo_league(
                             minibatch_size=minibatch_size,
                             clip_eps=clip_eps,
                             value_coef=value_coef,
-                            entropy_coef=entropy_coef,
+                            entropy_coef=ent_now,
                             aux_win_coef=aux_win_coef,
                             aux_elixir_coef=aux_elixir_coef,
                             max_grad_norm=max_grad_norm,
                             use_legal_masks=use_legal_masks,
                             use_aux_heads=use_aux_heads,
+                            policy_loss_type=policy_loss_type,
+                            clip_eps_high=clip_eps_high,
+                            dual_clip_c=dual_clip_c,
+                            zone_entropy_weight=zone_entropy_weight,
+                            target_kl=target_kl,
                         )
-                    _assign_stage_opponents(vec_env, stage=3, league=league, seed=seed + update_idx * 13)
 
-                # Curriculum progression across Stage 1 -> Stage 2 -> Stage 3.
+                # Curriculum progression across Stage 1 -> Stage 2 -> Stage 3. New opponents take
+                # effect per env at that env's next episode boundary (never mid-episode).
                 recent_win = float(np.mean(completed_wins[-20:])) if completed_wins else 0.0
                 if stage == 1 and (env_steps >= stage1_steps or (len(completed_wins) >= 10 and recent_win >= stage1_win_threshold)):
                     stage = 2
-                    _assign_stage_opponents(vec_env, stage=2, league=league, seed=seed + update_idx * 7)
                 elif stage == 2 and use_league and (
                     env_steps >= stage2_steps or (len(completed_wins) >= 20 and recent_win >= stage2_win_threshold)
                 ):
@@ -934,7 +1640,9 @@ def train_ppo_league(
                     if league is not None:
                         league.seed_exploiters_from(model)
                         league.add_snapshot(model)
-                    _assign_stage_opponents(vec_env, stage=3, league=league, seed=seed + update_idx * 11)
+                        league.refresh_latest(model)
+                    # NashPG moving magnet starts at the current policy and trails it by EMA.
+                    magnet_net = make_frozen_copy(model)
 
                 should_eval = (update_idx % eval_every_updates == 0) or (update_idx == total_updates)
                 if should_eval:
@@ -982,6 +1690,16 @@ def train_ppo_league(
                             "train/pg_loss": ppo_stats["pg_loss"],
                             "train/vf_loss": ppo_stats["vf_loss"],
                             "train/entropy": ppo_stats["entropy"],
+                            "train/approx_kl": ppo_stats["approx_kl"],
+                            "train/clipfrac": ppo_stats["clipfrac"],
+                            "train/mirror_loss": ppo_stats["mirror_loss"],
+                            "train/kickstart_kl": ppo_stats["kickstart_kl"],
+                            "train/kickstart_coef": kick_now,
+                            "train/magnet_kl": ppo_stats["magnet_kl"],
+                            "train/l2_init": ppo_stats["l2_init"],
+                            "train/lr": lr_now,
+                            "train/entropy_coef": ent_now,
+                            "train/critic_only": float(critic_only),
                             "train/reward": mean_roll_rew,
                             "eval/win_rate": logged_win,
                             "eval/mean_return": logged_ret,
@@ -1006,8 +1724,12 @@ def train_ppo_league(
         "metrics_csv": str(metrics_csv),
         "audit_csv": str(audit_csv) if audit_csv is not None else None,
         "env_steps": env_steps,
+        "total_updates": total_updates,
         "final_stage": stage,
         "last_loss": last_loss,
+        "last_update_stats": last_stats,
+        "critic_warmup_updates": critic_warmup_updates,
+        "policy_loss_type": policy_loss_type,
         "win_rate": last_eval["win_rate"],
         "mean_return": last_eval["mean_return"],
         "episodes": int(last_eval["episodes"]),

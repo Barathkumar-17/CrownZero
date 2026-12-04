@@ -42,7 +42,7 @@ export default function Sidebar({ state, setState, tab, onTab, status }) {
     <aside className="sb" data-collapsed={collapsed} style={{ width: collapsed ? RAIL : w }}>
       <div className="sb__top">
         <div className="mark" />
-        {!collapsed && <b className="sb__name">CROWNZERO</b>}
+        {!collapsed && <b className="sb__name">CrownZero</b>}
         <button className="sb__toggle" onClick={() => setState((v) => ({ ...v, collapsed: !v.collapsed }))} title="Collapse (Ctrl+B)" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}>
           <span className="sb__ico">{Icon.panel}</span>
         </button>

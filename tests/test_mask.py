@@ -1,6 +1,6 @@
 import torch
 
-from ml.masks import WAIT_INDEX, apply_masks, build_card_mask
+from ml.masks import MASK_VALUE, WAIT_INDEX, apply_masks, build_card_mask
 from tests.conftest import make_inputs
 
 
@@ -9,7 +9,18 @@ def test_build_card_mask():
     costs = torch.tensor([[3.0, 5.0, 2.0, 4.0]])
     elixir = torch.tensor([[4.0]])
     mask = build_card_mask(hand, costs, elixir)
-    assert mask.tolist() == [[True, True, False, False, True]]
+    assert mask[0, WAIT_INDEX]
+    slots = [i for i in range(5) if i != WAIT_INDEX]
+    assert mask[0, slots].tolist() == [True, False, False, True]
+
+
+def test_mask_value_is_contract():
+    card = torch.zeros(1, 5)
+    zone = torch.zeros(1, 5, 96)
+    cm = torch.zeros(1, 5, dtype=torch.bool)
+    mc, mz = apply_masks(card, zone, cm, torch.zeros(1, 96, dtype=torch.bool))
+    assert MASK_VALUE == -1e9
+    assert mc[0, 1].item() == MASK_VALUE and mz.max().item() == MASK_VALUE
 
 
 def test_masked_card_never_argmax(cfg, model):

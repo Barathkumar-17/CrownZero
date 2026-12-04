@@ -1,11 +1,12 @@
 """Phone frame -> canonical state (contracts/state_schema.json): spatial [14,16,12], global [20].
 
-  python vision/state_extractor.py live OUT_DIR [max_seconds]   record a running match at 2 Hz
+  python vision/state_extractor.py live OUT_DIR [max_seconds]   record a running match at 2 Hz (default 330 s, counted from the first match frame)
+  python vision/state_extractor.py live --batch OUT_ROOT [max_seconds]   record match after match into OUT_ROOT/match_0001, match_0002, ...
   python vision/state_extractor.py replay DIR                   re-extract a recording offline
   python vision/state_extractor.py overlay IMAGE OUT_PNG        draw calibration boxes
 Unreadable values are listed in `uncertain`, never silently trusted.
 """
-import base64, json, subprocess, sys, time
+import base64, json, shutil, subprocess, sys, time, warnings
 from collections import Counter
 from pathlib import Path
 import cv2
@@ -14,6 +15,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from contracts.validators import SCHEMA, ContractError, validate_state_message
+from vision.unit_types import channel, read_units
 
 CAL = json.loads((HERE / "calibration.json").read_text())
 LOCKED = {c["name"]: c["id"] for c in SCHEMA["deck_config"]["cards"]}
@@ -75,7 +77,8 @@ EMPTY, CARD_MIN = -1, 0.5
 
 
 class Extractor:
-    def __init__(self):
+    def __init__(self, detect_units: bool = True):
+        self.detect_units = detect_units  # False: troop channels 0-11 stay empty (and flagged uncertain)
         z = np.load(HERE / "templates.npz")
         self.digits, self.digit_labels = z["digits"], z["digit_labels"]
         self.cards, self.names = z["cards"], [str(n) for n in z["card_names"]]
@@ -140,12 +143,24 @@ class Extractor:
                 unc.append(field)
         return self.hp[t]
 
+    def units(self, im):
+        """Troops on the frame via unit_types.read_units() -> [] when detection is off or badges.npz / unit_refs.npz is missing."""
+        if not self.detect_units:
+            return []
+        try:
+            return read_units(cv2.resize(im, (720, 1600), interpolation=cv2.INTER_AREA) if im.shape[:2] != (1600, 720) else im)
+        except (OSError, KeyError, ValueError) as e:  # missing / unreadable reference files: keep extracting everything else
+            self.detect_units = False
+            warnings.warn(f"troop detection disabled, spatial_0..11 stay empty: {e!r}", RuntimeWarning, stacklevel=2)
+            return []
+
     def __call__(self, im):
         """-> dict(spatial, glob, card_mask, tile_mask, uncertain, time_left, cards) or None if not in a match."""
         left = self.timer(im)
         if left is None:
             return None
-        unc = list(TROOP_FIELDS)  # ponytail: no archetype classifier yet -> channels stay 0 and are always flagged
+        # Units without a badge (ours, undamaged) and unnamed ones are missing, so the troop channels stay flagged.
+        unc = list(TROOP_FIELDS)
         g = np.zeros(20, np.float32)
         bar = crop(im, CAL["elixir_bar"]).astype(int).mean(0)
         on = np.flatnonzero((bar[:, 0] > bar[:, 1] + 50) & (bar[:, 2] > bar[:, 1] + 50))
@@ -197,6 +212,11 @@ class Extractor:
             g[13 + i] = self.tower(im, t, unc, f"global_{13 + i}")
 
         sp = np.zeros((14, 16, 12), np.float32)
+        for u in self.units(im):
+            ch = channel(u)  # None = type unknown
+            if ch is not None:  # x 0-18 tiles over 12 cols, y 0-32 tiles over 16 rows
+                r_, c_ = min(int(u["y"] / 2), 15), min(int(u["x"] / 1.5), 11)
+                sp[ch, r_, c_] = min(1.0, sp[ch, r_, c_] + u["hp"])
         ty, tx = np.arange(16) * 2 + 1.0, np.arange(12) * 1.5 + 0.75  # cell centres in tiles
         # Own side. The river is tiles 15-17 of 32, so row 8 (tiles 16-18) is half river, half land. It stays legal because
         # a tactical row needs both spatial rows: >= 18 would also ban row 9 and the bridge-front zone (tap centre = tile 18, land).
@@ -266,9 +286,14 @@ def overlay(im):
     return o
 
 
-def live(out, max_s=170.0):
-    from vision.phone_capture import PhoneCapture
-    from vision.tap_logger import TapLogger
+MAX_MATCH_S = 330.0  # 3:00 + overtime + shootout fits well inside; counted from the first valid match frame
+MISS_END = 10        # 5 s at 2 Hz without a readable timer = the match is over
+
+
+def record_match(cap, out, max_s=MAX_MATCH_S, wait_s=None):
+    """Record one match from an open capture into `out`. Waits (up to wait_s, forever if None) for the first valid
+    match frame, then records for max_s from that frame, or until the timer has been gone for 5 s.
+    -> (failing rows, ended_by_timeout, interrupted); failing rows is None when no match frame was seen."""
     out = Path(out)
     (out / "frames").mkdir(parents=True, exist_ok=False)
     try:
@@ -276,11 +301,18 @@ def live(out, max_s=170.0):
     except (RuntimeError, OSError, subprocess.SubprocessError) as e:
         taps = None
         print(f"WARNING recording without finger taps: {e}", flush=True)
-    cap, ex, rows, ms = PhoneCapture(), Extractor(), [], []
-    t0, tick, miss = time.time(), 0, 0
+    ex, rows, ms = Extractor(), [], []
+    t0, tick, miss, started, timed_out, stopped = time.time(), 0, 0, None, False, False
     try:
         with open(out / "states.jsonl", "w") as fj, open(out / "extraction_report.jsonl", "w") as fr:
-            while time.time() - t0 < max_s and not (rows and miss >= 10):  # 5 s without a timer = match over
+            while True:
+                if started is not None and time.time() - started >= max_s:
+                    timed_out = True
+                    break
+                if started is None and wait_s is not None and time.time() - t0 >= wait_s:
+                    break
+                if rows and miss >= MISS_END:
+                    break
                 time.sleep(max(0, t0 + tick * 0.5 - time.time()))
                 tick += 1
                 im, ts, stale = cap.get()
@@ -294,6 +326,8 @@ def live(out, max_s=170.0):
                 if bad := contract_errors([msg]):  # a bad state never reaches the files
                     print(f"skipped a state: {list(bad)}", flush=True)
                     continue
+                if started is None:
+                    started = time.time()  # the match clock starts at the first valid match frame
                 ms.append((time.time() - a) * 1000)
                 now = int(time.time() * 1000)
                 cv2.imwrite(str(out / f"frames/{len(rows):04d}.png"), cv2.cvtColor(im, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_PNG_COMPRESSION, 1])
@@ -301,15 +335,66 @@ def live(out, max_s=170.0):
                 fr.write(json.dumps({"i": len(rows), "decision_ms": now, "frame_ms": ts, "stale": bool(stale), "time_left_s": s["time_left"],
                                      "cards": s["cards"], "uncertain_fields": s["uncertain"]}) + "\n")
                 rows.append((s["spatial"], s["glob"], s["card_mask"], s["tile_mask"], ts, stale))
+    except KeyboardInterrupt:
+        stopped = True  # keep what was recorded
     finally:
-        cap.close()
         if taps:
             taps.close()
     if not rows:
-        sys.exit("no match frames seen")
+        return None, False, stopped
     print(f"finger lifts logged: {taps.count if taps else 'none, see the warning above'}")
     print(f"extract_p95={np.percentile(ms, 95):.1f}ms")
-    return save(out, rows)
+    return save(out, rows), timed_out, stopped
+
+
+def live(out, max_s=MAX_MATCH_S):
+    from vision.phone_capture import PhoneCapture
+    cap = PhoneCapture()
+    try:
+        bad, _, _ = record_match(cap, out, max_s, wait_s=max_s)
+    finally:
+        cap.close()
+    if bad is None:
+        sys.exit("no match frames seen")
+    return bad
+
+
+def live_batch(root, max_s=MAX_MATCH_S, max_matches=None):
+    """Record consecutive matches into root/match_0001, match_0002, ... on one capture, until Ctrl+C (or max_matches).
+    -> total failing rows."""
+    from vision.phone_capture import PhoneCapture
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    n = sum(1 for p in root.glob("match_*") if p.is_dir())  # continue after earlier matches instead of overwriting
+    cap, total, done, probe = PhoneCapture(), 0, 0, Extractor(detect_units=False)
+    try:
+        while max_matches is None or done < max_matches:
+            n += 1
+            d = root / f"match_{n:04d}"
+            print(f"[batch] waiting for match {n} -> {d}", flush=True)
+            bad, timed_out, stopped = record_match(cap, d, max_s)
+            if bad is None:  # interrupted before any match frame: drop the empty directory
+                shutil.rmtree(d, ignore_errors=True)
+                n -= 1
+                if stopped:
+                    break
+                continue
+            done, total = done + 1, total + bad
+            print(f"[batch] match {n} saved, {bad} failing rows", flush=True)
+            if stopped:
+                break
+            if timed_out:  # still inside the same match: wait for it to end before the next one starts
+                miss = 0
+                while miss < MISS_END:
+                    time.sleep(0.5)
+                    im, _, _ = cap.get()
+                    miss = 0 if im is not None and probe.timer(im) is not None else miss + 1
+    except KeyboardInterrupt:
+        pass
+    finally:
+        cap.close()
+    print(f"[batch] {done} matches recorded under {root}, {total} failing rows", flush=True)
+    return total
 
 
 def save(out, rows):
@@ -351,8 +436,12 @@ def replay(out):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "live":
-        sys.exit(live(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 170.0) > 0)
+    if sys.argv[1] == "live" and len(sys.argv) > 2 and sys.argv[2] == "--batch":
+        if len(sys.argv) < 4:
+            sys.exit("usage: state_extractor.py live --batch OUT_ROOT [max_seconds]")
+        sys.exit(live_batch(sys.argv[3], float(sys.argv[4]) if len(sys.argv) > 4 else MAX_MATCH_S) > 0)
+    elif sys.argv[1] == "live":
+        sys.exit(live(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else MAX_MATCH_S) > 0)
     elif sys.argv[1] == "replay":
         sys.exit(replay(sys.argv[2]) > 0)
     else:

@@ -32,7 +32,10 @@ MATCH_TICKS, PLAY_NORM_TICKS = 180 * 20, 10 * 20
 _ty, _tx = np.arange(16) * 2 + 1.0, np.arange(12) * 1.5 + 0.75  # cell centres in tiles
 TOWER_CELLS = [np.ix_((_ty >= y0) & (_ty <= y1), (_tx >= x0) & (_tx <= x1))
                for x0, y0, x1, y1 in (_CAL[t]["tiles"] for t in TOWERS)]
-# ponytail: the enemy-side pocket after a princess tower falls is not offered; the contract keeps troops in rows 4-7
+# Enemy-side pocket (rows 4-7) unlocked after a princess tower falls: left half cols 0-5, right half cols 6-11.
+# Only offered when ClashEnv(allow_enemy_pocket=True); the default keeps the original own-side-only contract.
+POCKET_ROWS = slice(4, 8)
+POCKET_COLS = (slice(0, 6), slice(6, 12))  # enemy left / right princess tower
 OWN_SIDE = np.repeat((_ty >= 17)[:, None], 12, 1).astype(np.float32)
 
 _F = {n: i for i, n in enumerate(royalesim.ENTITY_FIELDS)}
@@ -53,8 +56,9 @@ def zone_to_engine(team, row, col):
 class ClashEnv(gym.Env):
     metadata = {"render_modes": []}
 
-    def __init__(self, opponent=None):
+    def __init__(self, opponent=None, allow_enemy_pocket=False):
         self.opponent = opponent
+        self.allow_enemy_pocket = bool(allow_enemy_pocket)
         self.battle = royalesim.Battle(card_names=None, slot_of_k=[[0, 1, 2], [0, 1, 2]])
         rows = json.loads(self.battle.catalogue_json())
         name_at, cost_at = (royalesim.CATALOGUE_FIELDS.index(n) for n in ("name", "elixir"))
@@ -138,6 +142,10 @@ class ClashEnv(gym.Env):
                 r, c = min(max(y // (2 * TILE), 0), 15), min(max(2 * x // (3 * TILE), 0), 11)
                 sp[ch, r, c] = max(sp[ch, r, c], frac)  # units sharing a cell: the healthiest one
         sp[13] = OWN_SIDE
+        if self.allow_enemy_pocket:
+            for tower_hp, cols in zip(hp[3:5], POCKET_COLS):  # enemy left, enemy right princess
+                if tower_hp <= 0:
+                    sp[13][POCKET_ROWS, cols] = 1
         for cells, f in zip(TOWER_CELLS, hp, strict=True):
             sp[12][cells] = f
             if f > 0:
@@ -159,9 +167,10 @@ class ClashEnv(gym.Env):
                 "legal_tile_mask": sp[13].reshape(8, 2, 12).min(1).astype(np.uint8)}
 
 
-def make_vec(n, make_opponent=lambda i: None):
+def make_vec(n, make_opponent=lambda i: None, allow_enemy_pocket=False):
     """n envs in n processes. make_opponent(i) builds env i's own bot, so seeds can differ."""
-    return gym.vector.AsyncVectorEnv([lambda i=i: ClashEnv(make_opponent(i)) for i in range(n)])
+    return gym.vector.AsyncVectorEnv(
+        [lambda i=i: ClashEnv(make_opponent(i), allow_enemy_pocket=allow_enemy_pocket) for i in range(n)])
 
 
 if __name__ == "__main__":  # benchmark: python -m sim.env_wrapper [n_envs] [steps]

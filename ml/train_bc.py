@@ -131,6 +131,99 @@ def _stack_frames(spatial: np.ndarray, episode_ids: np.ndarray, frame_stack: int
     return out
 
 
+def _detect_mirror_twin_half(
+    ep_ids: np.ndarray,
+    gv: np.ndarray,
+    card: np.ndarray,
+) -> int:
+    """Return half-length h if rows [h:2h) are data.augment left-right twins of [0:h), else 0.
+
+    data/augment.py doubles a file by appending the mirrored copy of every row in the
+    same order with the SAME episode id. Twins agree on episode id, card action and
+    every global feature except the swapped princess tower HP (13<->14, 16<->17).
+    """
+    n = int(ep_ids.shape[0])
+    if n < 2 or n % 2 != 0:
+        return 0
+    h = n // 2
+    if not np.array_equal(ep_ids[:h], ep_ids[h:]):
+        return 0
+    if not np.array_equal(card[:h], card[h:]):
+        return 0
+    keep = [i for i in range(gv.shape[1]) if i not in (13, 14, 16, 17)]
+    if not np.allclose(gv[:h][:, keep], gv[h:][:, keep]):
+        return 0
+    if not (
+        np.allclose(gv[:h, 13], gv[h:, 14])
+        and np.allclose(gv[:h, 14], gv[h:, 13])
+        and np.allclose(gv[:h, 16], gv[h:, 17])
+        and np.allclose(gv[:h, 17], gv[h:, 16])
+    ):
+        return 0
+    return h
+
+
+def _temporal_positions(ep_ids: np.ndarray, twin_half: int = 0) -> np.ndarray:
+    """Within-episode temporal index of each row (mirror twins share their original's index)."""
+    n = int(ep_ids.shape[0])
+    pos = np.zeros((n,), dtype=np.int64)
+    span = twin_half if twin_half > 0 else n
+    counters: dict[int, int] = {}
+    for i in range(span):
+        ep = int(ep_ids[i])
+        pos[i] = counters.get(ep, 0)
+        counters[ep] = pos[i] + 1
+    if twin_half > 0:
+        pos[twin_half:] = pos[:twin_half]
+    return pos
+
+
+def split_train_val_indices(
+    episode_id: np.ndarray,
+    val_split: float,
+    seed: int,
+    temporal_pos: np.ndarray | None = None,
+    purge: int = 0,
+) -> tuple[list[int], list[int]]:
+    """Leak-free train/val split grouped by episode.
+
+    - >= 2 unique episodes: whole episodes (incl. their mirror twins and every
+      overlapping frame stack) go to exactly one side.
+    - 1 episode: contiguous temporal blocks ``t < n_train`` (train) vs ``t >= n_train``
+      (val), where ``t`` is the within-episode position shared by mirror twins, and the
+      first ``purge`` validation steps (whose frame stacks reach back into train) are dropped.
+    """
+    ep = np.asarray(episode_id).reshape(-1)
+    n_total = int(ep.shape[0])
+    if n_total < 5 or val_split <= 0.0:
+        return list(range(n_total)), []
+
+    target_val = max(1, int(n_total * val_split))
+    uniq = np.unique(ep)
+    if uniq.shape[0] >= 2:
+        rng = random.Random(seed)
+        order = [int(u) for u in uniq.tolist()]
+        rng.shuffle(order)
+        counts = {int(u): int(c) for u, c in zip(*np.unique(ep, return_counts=True))}
+        val_eps: set[int] = set()
+        n_val = 0
+        for e in order[:-1]:  # always keep >= 1 episode for training
+            if n_val >= target_val:
+                break
+            val_eps.add(e)
+            n_val += counts[e]
+        is_val = np.isin(ep, np.fromiter(val_eps, dtype=ep.dtype, count=len(val_eps)))
+        return np.flatnonzero(~is_val).tolist(), np.flatnonzero(is_val).tolist()
+
+    t = np.arange(n_total, dtype=np.int64) if temporal_pos is None else np.asarray(temporal_pos).reshape(-1)
+    t_len = int(t.max()) + 1
+    n_val_steps = max(1, int(round(t_len * val_split)))
+    n_train_steps = max(1, t_len - n_val_steps)
+    train_idx = np.flatnonzero(t < n_train_steps).tolist()
+    val_idx = np.flatnonzero(t >= n_train_steps + max(0, int(purge))).tolist()
+    return train_idx, val_idx
+
+
 class TrajectoryBCDataset(Dataset):
     """In-memory behavioral cloning dataset loaded from one or more .npz files."""
 
@@ -155,6 +248,8 @@ class TrajectoryBCDataset(Dataset):
         win_valid_parts: list[np.ndarray] = []
         elixir_parts: list[np.ndarray] = []
         elixir_valid_parts: list[np.ndarray] = []
+        episode_parts: list[np.ndarray] = []
+        temporal_parts: list[np.ndarray] = []
 
         ep_counter = 0
         for path in npz_files:
@@ -177,9 +272,16 @@ class TrajectoryBCDataset(Dataset):
                     ep_ids = np.full((n,), ep_counter, dtype=np.int64)
                     ep_counter += 1
 
-                sp_stacked = _stack_frames(sp.astype(np.float32, copy=False), ep_ids, frame_stack)
                 gv_f = gv.astype(np.float32, copy=False)
                 card_i = card.astype(np.int64, copy=False).reshape(n)
+                # Mirror twins keep their original's episode id (same split group) but must
+                # not stack frames across the original/mirror boundary.
+                twin_half = _detect_mirror_twin_half(ep_ids, gv_f, card_i)
+                stack_ids = ep_ids.copy()
+                if twin_half > 0:
+                    stack_ids[twin_half:] = stack_ids[twin_half:] + (int(ep_ids.max()) + 1)
+                sp_stacked = _stack_frames(sp.astype(np.float32, copy=False), stack_ids, frame_stack)
+                t_pos = _temporal_positions(ep_ids, twin_half)
 
                 zone_idx = _pick_first_key(npz, ("action_zone_idx", "action_zone", "zone_idx", "zone_actions"))
                 zone_xy = _pick_first_key(npz, ("action_zone_xy", "zone_xy"))
@@ -231,6 +333,8 @@ class TrajectoryBCDataset(Dataset):
                 win_valid_parts.append(win_ok)
                 elixir_parts.append(ex_arr)
                 elixir_valid_parts.append(ex_ok)
+                episode_parts.append(ep_ids)
+                temporal_parts.append(t_pos)
 
         if not spatial_parts:
             raise ValueError(f"No valid BC trajectories found in {root}")
@@ -245,6 +349,10 @@ class TrajectoryBCDataset(Dataset):
         self.win_valid = np.concatenate(win_valid_parts, axis=0)
         self.elixir_target = np.concatenate(elixir_parts, axis=0)
         self.elixir_valid = np.concatenate(elixir_valid_parts, axis=0)
+        # Globally unique per-sample episode id (shared by data.augment mirror twins).
+        self.episode_id = np.concatenate(episode_parts, axis=0)
+        # Within-episode time index (shared by mirror twins), used for 1-episode temporal splits.
+        self.temporal_pos = np.concatenate(temporal_parts, axis=0)
 
     def __len__(self) -> int:
         return int(self.spatial.shape[0])
@@ -382,14 +490,14 @@ def train_bc(
     out_path.mkdir(parents=True, exist_ok=True)
 
     dataset = TrajectoryBCDataset(data_path, frame_stack=frame_stack)
-    n_total = len(dataset)
-    indices = list(range(n_total))
-    rng = random.Random(seed)
-    rng.shuffle(indices)
-
-    n_val = max(1, int(n_total * val_split)) if n_total >= 5 and val_split > 0 else 0
-    val_idx = indices[:n_val]
-    train_idx = indices[n_val:] if n_val > 0 else indices
+    # Episode-level split: adjacent 4-frame stacks and mirrored twins never straddle train/val.
+    train_idx, val_idx = split_train_val_indices(
+        dataset.episode_id,
+        val_split=val_split,
+        seed=seed,
+        temporal_pos=dataset.temporal_pos,
+        purge=max(0, frame_stack - 1),
+    )
 
     train_loader = DataLoader(Subset(dataset, train_idx), batch_size=min(batch_size, len(train_idx)), shuffle=True)
     val_loader = DataLoader(Subset(dataset, val_idx), batch_size=min(batch_size, max(1, len(val_idx))), shuffle=False) if val_idx else None

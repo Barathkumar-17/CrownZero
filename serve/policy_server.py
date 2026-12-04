@@ -1,6 +1,6 @@
 """Local CPU policy server: 2 Hz states in, policy_to_executor_and_ui messages out.
 
-    python -m serve.policy_server --model policy.pt     # reads ws://127.0.0.1:8765, serves ws://127.0.0.1:8766
+    python -m serve.policy_server     # model: stable_release/policy.pt (or --model / $POLICY_MODEL); reads ws://127.0.0.1:8765, serves ws://127.0.0.1:8766
 
 Model file: a TorchScript module, forward(spatial[1,56,16,12], global[1,20]) -> dict with
 card_logits [1,5], zone_logits [1,96] (or [1,5,96], one row per head-1 choice), win_logit [1], enemy_elixir [1] (0..10).
@@ -141,6 +141,11 @@ class Policy:
                 or abs(f.timestamp_ms - p.timestamp_ms) > NEW_MATCH_GAP_MS:
             self.frames.clear()
             self.frames.extend([f.spatial_grid] * (self.frames.maxlen - 1))
+        elif f.timestamp_ms == p.timestamp_ms:
+            # A stale fallback frame re-sent with the same capture timestamp: appending it again would push the
+            # real motion history out of the 4-frame stack.
+            self.last = f
+            return
         self.frames.append(f.spatial_grid)
         self.last = f
 

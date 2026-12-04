@@ -1,7 +1,7 @@
 """Print SpatialPolicyNet param count and per-module breakdown.
 
 Exit 1 if total >= param_cap; warn if total > param_target_max.
-Usage: python export/count_params.py [--config configs/base.yaml]
+Usage: python export/count_params.py [--config ml/configs/base.yaml]
 """
 from __future__ import annotations
 
