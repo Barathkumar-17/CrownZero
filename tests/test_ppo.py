@@ -69,3 +69,18 @@ def test_ppo_tiny_run_exports_a_servable_policy(tmp_path):
     ev = evaluate_checkpoint(cfg, res["state_dict"], sidecar=res["export"]["json"], seed=1)
     assert ev["troops_blanked"][0]["troops_blanked"] and ev["troops_blanked"][0]["matches"] == 2
     assert "evaluation_final" in json.loads(res["export"]["json"].read_text())
+
+
+def test_export_snapshot_of_a_run(tmp_path):
+    from ml.train_ppo import export_snapshot
+
+    cfg = yaml.safe_load((ROOT / "ml" / "configs" / "ppo.yaml").read_text())
+    cfg.update(opponents=["passive", "random"], rollout_steps=8, total_env_steps=16, minibatch_size=8,
+               update_epochs=1, torch_threads=2, out_dir=str(tmp_path / "runs"))
+    cfg["eval"].update(opponents=["passive"], n_envs=2, matches_per_env=1, baseline=False)
+    res = train(cfg, export_dir=str(tmp_path / "ckpt"), export_tag="end")
+    snap = export_snapshot(cfg, res["run_dir"] / "last.pt", tmp_path / "snap", "snap")
+    meta = json.loads(snap["export"]["json"].read_text())
+    assert meta["training"]["finished"] is False and meta["evaluation"]["troops_blanked"][0]["troops_blanked"]
+    assert (res["run_dir"] / "baseline_eval.json").exists()
+    assert snap["state_dict"].exists()
