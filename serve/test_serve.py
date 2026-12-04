@@ -1,0 +1,268 @@
+"""python -m pytest serve/test_serve.py -q   (no phone needed)"""
+import asyncio
+import json
+import socket
+import sys
+import time
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from contracts.validators import mock_state_frame, validate_action_message, validate_state_message
+from serve import orchestrator as orch
+
+torch = pytest.importorskip("torch")
+from serve.policy_server import Policy, legality, run  # noqa: E402
+
+
+class StandIn(torch.nn.Module):
+    """Not a policy: returns fixed logits (plus the stack's frame means, to inspect stacking)."""
+
+    def __init__(self, card, zone):
+        super().__init__()
+        self.card = torch.nn.Parameter(torch.tensor(card).float())
+        self.zone = torch.nn.Parameter(torch.tensor(zone).float())
+
+    def forward(self, spatial: torch.Tensor, glob: torch.Tensor) -> dict[str, torch.Tensor]:
+        return {"card_logits": self.card[None], "zone_logits": self.zone[None],
+                "win_logit": glob[:, 0], "enemy_elixir": spatial.sum((1, 2, 3)) * 0 + 4}
+
+
+@pytest.fixture
+def make_policy(tmp_path):
+    def make(card=(0, 1, 2, 3, 4), zone=None):
+        zone = np.arange(96)[::-1].copy() if zone is None else zone  # likes the enemy corner, illegal for troops
+        torch.jit.script(StandIn(card, zone)).save(str(tmp_path / "p.pt"))
+        return Policy(tmp_path / "p.pt")
+    return make
+
+
+def frame(hand=(0, 2, 6, -1), elixir=1.0, tiles=None, **kw):
+    f = mock_state_frame(0)
+    costs = [0 if c < 0 else (3, 3, 5, 4, 4, 3, 4, 3)[c] / 10 for c in hand]
+    g = f.global_vector.copy()
+    g[0], g[4:8], g[8:12] = elixir, hand, costs
+    mask = np.array([1] + [int(c >= 0 and k <= elixir) for c, k in zip(hand, costs)], np.uint8)
+    d = dict(f.__dict__, global_vector=g, legal_card_mask=mask)
+    if tiles is not None:
+        d["legal_tile_mask"] = tiles
+    return type(f)(**{**d, **kw})
+
+
+class AsTuple(torch.nn.Module):
+    def __init__(self, net, n: int = 4):
+        super().__init__()
+        self.net, self.n = net, n
+
+    def forward(self, spatial: torch.Tensor, glob: torch.Tensor):
+        o = self.net(spatial, glob)
+        # win_logit and enemy_elixir as [1,1], the shape ml/model.py returns
+        return (o["card_logits"], o["zone_logits"], o["win_logit"][None], o["enemy_elixir"][None])[:self.n]
+
+
+def test_tuple_and_dict_models_act_alike(tmp_path):
+    net, acts = StandIn((0, 1, 2, 3, 4), np.arange(96)[::-1].copy()), []
+    zeros = torch.zeros(1, 56, 16, 12), torch.zeros(1, 20)
+    for name, m in (("dict", torch.jit.script(net)), ("tuple", torch.jit.trace(AsTuple(net), zeros))):
+        m.save(str(tmp_path / name))
+        acts.append({**Policy(tmp_path / name).act(frame()), "inference_ms": 0})
+    assert acts[0] == acts[1] and acts[0]["action_card_slot"] == 3
+    torch.jit.trace(AsTuple(net, 3), zeros).save(str(tmp_path / "short"))
+    with pytest.raises(ValueError, match="3 outputs, expected 4"):
+        Policy(tmp_path / "short")
+
+
+def test_only_legal_plays(make_policy):
+    p = make_policy()
+    a = p.act(frame())  # slot 4 is empty, so the spell in slot 3 wins and may target the enemy corner
+    assert (a["action_card_slot"], a["action_zone_xy"]) == (3, [0, 0])
+    a = p.act(frame(hand=(0, 2, 1, -1)))  # troop: first legal tile is row 4, [row, col] order
+    assert (a["action_card_slot"], a["action_zone_xy"]) == (3, [4, 0])
+    assert np.array(a["heatmap_8x12"])[:4].sum() == 0 and abs(np.sum(a["heatmap_8x12"]) - 1) < 1e-6
+    assert p.act(frame(elixir=0.0))["action_card_slot"] == 0 and p.act(frame(elixir=0.0))["top3_plays"] == []
+    blocked = np.zeros((8, 12), np.uint8)
+    assert p.act(frame(hand=(0, 2, 1, 3), tiles=blocked))["action_card_slot"] == 0  # no tile = troop unplayable
+    cards, zones = legality(frame(tiles=blocked))
+    assert cards.tolist() == [True, False, False, True, False] and zones[3].all()
+    assert p.act(frame())["inference_ms"] > 0
+
+
+def test_per_card_zone_logits(make_policy):
+    zone = np.zeros((5, 96))
+    zone[3, 95] = 9
+    assert make_policy(zone=zone).act(frame())["action_zone_xy"] == [7, 11]
+
+
+def test_frame_stack_resets_between_matches(make_policy):
+    p = make_policy()
+    sp = [np.full((14, 16, 12), i, np.float32) for i in range(9)]
+    ids = lambda: [int(f[0, 0, 0]) for f in p.frames]
+    def at(i, t, **kw):
+        g = frame().global_vector.copy()
+        g[1] = t
+        p.act(frame(spatial_grid=sp[i], global_vector=g, **kw))
+        return ids()
+    assert at(1, .5, timestamp_ms=0) == [1, 1, 1, 1]
+    assert at(2, .5, timestamp_ms=500) == [1, 1, 1, 2]                # oldest first
+    assert at(3, .1, timestamp_ms=1000) == [3, 3, 3, 3]               # match clock restarted
+    assert at(4, .1, timestamp_ms=1500, source="usb_phone") == [4] * 4  # source switched
+    assert at(5, .1, timestamp_ms=9000, source="usb_phone") == [5] * 4  # long gap
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class FakeSource:
+    in_match = True
+    log: list = []
+
+    def __init__(self, live, name="usb_phone"):
+        self.name, self.n = name, 0
+
+    def read(self):
+        self.n += 1
+        if self.n == 2:
+            raise TimeoutError("frame dropped")
+        f = mock_state_frame(20)
+        return orch.encode_state_message(type(f)(**dict(f.__dict__, timestamp_ms=int(time.time() * 1000), source=self.name)))
+
+    def act(self, action):
+        if action:
+            validate_action_message(action)
+        self.log.append((self.name, self.n, action and action["action_card_slot"]))
+        return bool(action and action["action_card_slot"])
+
+    def close(self):
+        self.log.append((self.name, "closed"))
+
+
+def serve_for(make_policy, sources, start, seconds, during=None):
+    """Policy server + orchestrator over real sockets -> (orchestrator, states the UI would see)."""
+    async def go():
+        sp, ap, seen = free_port(), free_port(), []
+        o = orch.Orchestrator(start, sources=sources, port=sp, action_url=f"ws://127.0.0.1:{ap}")
+        tasks = [asyncio.create_task(run(make_policy(), f"ws://127.0.0.1:{sp}", port=ap)), asyncio.create_task(o.run())]
+        await asyncio.sleep(1)
+
+        async def ui():
+            async with orch.connect(f"ws://127.0.0.1:{sp}") as ws:
+                async for raw in ws:
+                    seen.append(validate_state_message(raw))
+        tasks.append(asyncio.create_task(ui()))
+        if during:
+            await during(sp)
+        await asyncio.sleep(seconds)
+        assert not any(t.done() for t in tasks), [t for t in tasks if t.done()]
+        for t in tasks:
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        return o, seen
+    return asyncio.run(go())
+
+
+def test_loop_and_one_click_switch(make_policy):
+    FakeSource.log = log = []
+
+    async def click(port):
+        await asyncio.sleep(1)
+        async with orch.connect(f"ws://127.0.0.1:{port}") as ws:
+            await ws.send("garbage")
+            await ws.send(json.dumps({"source": "nonsense"}))
+        await orch.switch("local_sim", port)
+
+    sources = {"usb_phone": FakeSource, "local_sim": lambda live: FakeSource(live, "local_sim")}
+    o, seen = serve_for(make_policy, sources, "usb_phone", 2, click)
+    cut = log.index(("usb_phone", "closed"))
+    assert {e[0] for e in log[:cut]} == {"usb_phone"} and {e[0] for e in log[cut + 1:]} == {"local_sim"}
+    assert ("usb_phone", 2) not in {e[:2] for e in log}  # the dropped frame was published as stale, never acted on
+    assert o.plays > 2 and {f.source for f in seen} == {"usb_phone", "local_sim"}
+
+
+def test_real_simulator(make_policy):
+    pytest.importorskip("royalesim")
+    o, seen = serve_for(make_policy, {"local_sim": orch.SimSource}, "local_sim", 6)
+    assert o.plays >= 1 and len(seen) >= 10
+    assert seen[-1].global_vector[1] > seen[0].global_vector[1]
+
+
+def test_phone_taps_are_dry_by_default_and_refused_when_illegal(make_policy, monkeypatch, capsys):
+    from vision import adb_executor
+    ran = []
+    monkeypatch.setattr(orch.subprocess, "run", lambda cmd, **k: ran.append(cmd))
+    f = frame()
+    state = {"cards": ["knight", "giant", "fireball", "empty", "arrows"], "uncertain": [], "card_mask": f.legal_card_mask,
+             "tile_mask": f.legal_tile_mask, "glob": f.global_vector, "time_left": 100}
+    phone = orch.PhoneSource.__new__(orch.PhoneSource)
+    vars(phone).update(executor=adb_executor, screen=(1080, 2408), live=False, state=state)
+    act = make_policy().act(f)
+    assert phone.act(act) and not ran and "DRY-RUN" in capsys.readouterr().out
+    phone.live = True
+    assert not phone.act({**act, "action_card_slot": 4}) and not ran  # empty slot
+    assert not phone.act({**act, "action_card_slot": 1, "action_zone_xy": [0, 0]}) and not ran  # troop on the enemy side
+    assert not phone.act({**act, "action_card_slot": 0}) and not phone.act(None) and not ran
+    assert phone.act(act) and len(ran) == 1
+
+
+def test_phone_source_drops_stale_and_non_match_frames():
+    phone = orch.PhoneSource.__new__(orch.PhoneSource)
+    vars(phone).update(cap=SimpleNamespace(get=lambda timeout: (None, 0, True)), misses=0, in_match=True)
+    with pytest.raises(TimeoutError):
+        phone.read()
+    phone.cap.get = lambda timeout: ("menu", 1, False)
+    phone.ex, phone.new_extractor = lambda im: None, lambda: "fresh"
+    for _ in range(10):
+        assert phone.read() == {} and not phone.in_match
+        ex, phone.ex = phone.ex, (lambda im: None)
+    assert ex == "fresh"
+
+
+def test_new_match_starts_clean_without_a_long_menu():
+    phone = orch.PhoneSource.__new__(orch.PhoneSource)
+    made = []
+
+    def new():
+        made.append(1)
+        return lambda im: {"time_left": im, "reader": len(made)}
+    vars(phone).update(cap=SimpleNamespace(get=lambda timeout: (phone.im, 1, False)), misses=0, in_match=True, new_extractor=new,
+                       ex=new(), message=lambda s, ts: s)
+    seen = []
+    for phone.im in (170, 3, 119, 60, 178, 177):  # match, overtime (the timer restarts at 2:00 or less), next match
+        seen.append(phone.read()["reader"])
+    assert seen == [1, 1, 1, 1, 2, 2]
+
+
+def test_phone_plugged_in_late_is_picked_up(make_policy, monkeypatch):
+    monkeypatch.setattr(orch, "RETRY_S", .2, raising=False)
+    tries = []
+
+    def source(live):
+        tries.append(1)
+        if len(tries) < 3:
+            raise RuntimeError("no usable phone")
+        return FakeSource(live)
+    o, seen = serve_for(make_policy, {"usb_phone": source}, "usb_phone", 2)
+    assert len(tries) == 3 and o.plays and seen
+
+
+def test_capture_restarts_when_the_link_goes_silent(monkeypatch):
+    from vision import phone_capture as pc
+    monkeypatch.setattr(pc, "SILENT_S", 1, raising=False)  # longer than a process takes to start
+    monkeypatch.setattr(pc, "W", 32)
+    monkeypatch.setattr(pc, "H", 32)
+    real, started = pc.subprocess.Popen, []
+
+    def popen(cmd, **kw):  # one picture, then nothing, and the pipe stays open
+        if cmd[0] == "adb":
+            started.append(1)
+            return real([sys.executable, "-c", "import time; time.sleep(30)"], **kw)
+        return real([sys.executable, "-c", "import os, time; os.write(1, os.urandom(3072)); time.sleep(30)"], **kw)
+    monkeypatch.setattr(pc.subprocess, "Popen", popen)
+    cap, end, fresh = pc.PhoneCapture(), time.time() + 20, 0
+    while fresh < 3 and time.time() < end:
+        fresh += not cap.get(.1)[2]
+    cap.close()
+    assert fresh == 3 and len(started) >= 3

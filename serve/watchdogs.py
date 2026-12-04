@@ -1,13 +1,13 @@
 """Process isolation, auto-restart, and 150 ms state-frame fallback.
 
 Supervisor
-    Runs state_extractor, policy_server, adb_executor and dashboard as isolated
-    child processes (own process group / session, own log file). Any child that
+    Runs serve.policy_server and serve.orchestrator as isolated child processes
+    (the orchestrator reads the phone or simulator and drives the ADB executor itself) (own process group / session, own log file). Any child that
     exits is restarted within RESTART_DEADLINE_S (2 s). Repeated crash loops back
     off, but the backoff is capped below the deadline.
 
         python -m serve.watchdogs                 # supervise default children
-        python -m serve.watchdogs --mock-vision   # use mock publisher instead of state_extractor
+        python -m serve.watchdogs --mock-vision   # mock state publisher instead of the orchestrator
         python -m serve.watchdogs --config children.json
 
     ``children.json`` maps names to argv lists, e.g. {"policy_server": ["python", "-m", "serve.policy_server"]}.
@@ -47,11 +47,10 @@ STABLE_RUN_S = 10.0  # a child alive this long resets its crash backoff
 
 PY = sys.executable
 DEFAULT_CHILDREN: dict[str, list[str]] = {
-    "state_extractor": [PY, "-m", "vision.state_extractor"],
     "policy_server": [PY, "-m", "serve.policy_server"],
-    "adb_executor": [PY, "-m", "vision.adb_executor"],
-    "dashboard": [PY, "-m", "ui.dashboard"],
+    "orchestrator": [PY, "-m", "serve.orchestrator"],
 }
+# Serves states on ws://127.0.0.1:8765 like the orchestrator, so it replaces it.
 MOCK_VISION_CMD = [PY, "-m", "contracts.validators", "--mock-publish"]
 
 
@@ -157,6 +156,8 @@ class Supervisor:
     def start(self) -> None:
         with self._lock:
             for child in self.children.values():
+                if child.proc is not None and child.proc.poll() is None:
+                    continue  # already running: a second start() must not orphan it
                 self._spawn(child)
 
     def check_once(self) -> list[str]:
@@ -240,7 +241,7 @@ class Supervisor:
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", type=Path, help="JSON file mapping child name -> argv list")
-    p.add_argument("--mock-vision", action="store_true", help="replace state_extractor with the mock publisher")
+    p.add_argument("--mock-vision", action="store_true", help="replace the orchestrator with the mock state publisher")
     p.add_argument("--only", nargs="+", help="supervise only these children")
     p.add_argument("--log-dir", type=Path, default=REPO_ROOT / "logs" / "watchdog")
     args = p.parse_args(argv)
@@ -249,16 +250,28 @@ def main(argv: list[str] | None = None) -> None:
     if args.config:
         children.update(json.loads(args.config.read_text(encoding="utf-8")))
     if args.mock_vision:
-        children["state_extractor"] = MOCK_VISION_CMD
+        children.pop("orchestrator", None)
+        children["mock_vision"] = MOCK_VISION_CMD
     if args.only:
         children = {k: v for k, v in children.items() if k in args.only}
 
     sup = Supervisor(children, log_dir=args.log_dir)
+
+    # SIGTERM (and SIGBREAK / Ctrl+Break on Windows) end the run loop cleanly;
+    # the finally block guarantees children are reaped and never orphaned.
+    def _on_signal(signum, frame):
+        sup.stop()
+
+    stop_signals = [signal.SIGTERM] + ([signal.SIGBREAK] if hasattr(signal, "SIGBREAK") else [])
+    previous = {s: signal.signal(s, _on_signal) for s in stop_signals}
     try:
         sup.run()
     except KeyboardInterrupt:
         sup.stop()
+    finally:
         sup.shutdown()
+        for s, h in previous.items():
+            signal.signal(s, h)
 
 
 if __name__ == "__main__":
