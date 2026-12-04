@@ -439,7 +439,7 @@ def run_self_test(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Local CPU policy inference server for Clash AI.")
+    parser = argparse.ArgumentParser(description="Local CPU policy inference server for CrownZero.")
     parser.add_argument("--checkpoint", type=Path, default=None, help="optional .pt checkpoint path")
     parser.add_argument("--variant", default="final", help="model variant passed to ml.league_model.build_model")
     parser.add_argument("--frame-stack", type=int, default=DEFAULT_FRAME_STACK, help="spatial history depth (1 or 4)")
