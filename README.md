@@ -232,7 +232,7 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 
 - **Done:** the full loop (phone capture, state extraction, policy server, tap executor, dashboard, watchdogs), the simulator environment, the scripted opponents, the data labelling and the model.
 - **In progress:** training the policy, and reading troop types from the phone. The live state does not yet carry troop positions, so the troop channels of the grid are empty on the phone. The simulator fills them.
-- The dashboard's *Proof of Learning* panel shows real logged curves from the league stack's fast run below. Those curves come from an earlier quick test of the pipeline on the old simulator, not a trained model: each ablation logged 256 steps over 1 to 5 evaluation episodes.
+- The dashboard's *Proof of Learning* panel shows real logged curves from the league stack's fast run below. Those curves come from an earlier quick test of the pipeline on the old simulator, not a trained model: each ablation logged 256 steps with 1 to 2 evaluation episodes per point (`audit/logs/ablation_*.csv`).
 
 ## League training pipeline (Slices 0 to 6)
 
