@@ -67,7 +67,7 @@ def test_ui_mock_ws_frame_passes_strict_validators():
         assert 0 <= r < 8 and 0 <= c < 12
 
 
-@pytest.mark.skip(reason="main's ui/dashboard reads flat messages; the league orchestrator's wrapped envelope is not wired into it yet")
+@pytest.mark.skip(reason="ui/dashboard/src/feed.js does not export parsePolicyMessage; useFeed() reads the wrapped envelope directly")
 def test_dashboard_feed_js_parses_both_wrapped_and_unwrapped_envelopes():
     wrapped = MockStatePublisher.message(index=5, seed=2)
     unwrapped = frame_at(2.5)

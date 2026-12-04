@@ -415,7 +415,7 @@ def test_adb_dispatcher_dry_run_safety():
     assert dispatcher.dispatched_commands == []
 
 
-@pytest.mark.skip(reason="main's ui/dashboard reads flat messages; the league orchestrator's wrapped envelope is not wired into it yet")
+@pytest.mark.skip(reason="ui/dashboard/src/feed.js does not export parsePolicyMessage; useFeed() reads the wrapped envelope directly")
 def test_orchestrator_envelope_parsed_by_dashboard_feed_js():
     async def _step():
         orch = LiveOrchestrator(engine=PolicyEngine(frame_stack=4, deterministic=True), source="local_sim")

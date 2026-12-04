@@ -1,156 +1,63 @@
-import { useEffect, useRef, useState } from "react";
-import { PolicyFeed, SOURCE_NAMES } from "./feed.js";
-import { Arena } from "./Arena.jsx";
-import { Rail, WinBar } from "./Rail.jsx";
-import { Learning } from "./Learning.jsx";
+import { useState } from 'react'
+import { useFeed } from './feed.js'
+import Sidebar, { useSidebar } from './components/Sidebar.jsx'
+import { Topbar, Heading } from './components/Toolbar.jsx'
+import Arena, { Sprite } from './components/Arena.jsx'
+import Hand from './components/Hand.jsx'
+import { WinProbCard, ElixirCard, EnemyElixirTile, LatencyTile, Top3Card, RecentCard, TowersCard, MatchCard } from './components/Monitor.jsx'
+import Proof from './components/Proof.jsx'
 
-const params = new URLSearchParams(window.location.search);
-const STATE_URL = params.get("ws") || "ws://127.0.0.1:8765"; // orchestrator: states out, source switch in
-const ACTION_URL = params.get("actions") || "ws://127.0.0.1:8766"; // policy server
-const SILENT_MS = 3000;
+const loadSource = () => { try { return localStorage.getItem('source') || 'usb_phone' } catch { return 'usb_phone' } }
 
-function statusText(status) {
-  if (status.state === "live") return "Live";
-  if (status.state === "reconnecting") {
-    return `Reconnecting in ${(status.delay / 1000).toFixed(1)}s`;
-  }
-  return "Connecting";
-}
+export default function App() {
+  const { frame, status, lat, hist, hz, frames, requestSource } = useFeed()
+  const [tab, setTab] = useState(location.hash === '#proof' ? 'proof' : 'live')
+  const [source, setSource] = useState(loadSource)
+  const [sb, setSb] = useSidebar()
+  const p = frame?.policy
+  const onSource = (s) => { setSource(s); try { localStorage.setItem('source', s) } catch { /* ignore */ } requestSource(s) }
+  const stale = status === 'offline' || status === 'connecting'
 
-export function App() {
-  const [frame, setFrame] = useState(null);
-  const [status, setStatus] = useState({ state: "connecting", attempt: 0, delay: 0 });
-  const [actionStatus, setActionStatus] = useState({ state: "connecting" });
-  const [wanted, setWanted] = useState(null); // asked for, not yet seen in a state
-  const [silent, setSilent] = useState(false);
-  const stateFeed = useRef(null);
-  const [tab, setTab] = useState("battle");
-  const [history, setHistory] = useState([]);
-  const [count, setCount] = useState(0);
-  const [hz, setHz] = useState(0);
-
-  useEffect(() => {
-    const gaps = [];
-    let last = 0;
-    let quiet = null;
-    const listen = () => {
-      clearTimeout(quiet);
-      setSilent(false);
-      quiet = setTimeout(() => {
-        gaps.length = 0;
-        last = 0;
-        setHz(0);
-        setSilent(true);
-        setFrame(null); // never leave an old board up as if it were live
-      }, SILENT_MS);
-    };
-    const onFrame = (next) => {
-      if (next.source) {
-        listen();
-        setWanted((w) => (w === next.source ? null : w));
-        const now = performance.now();
-        if (last) {
-          gaps.push(now - last);
-          if (gaps.length > 8) gaps.shift();
-          const mean = gaps.reduce((sum, gap) => sum + gap, 0) / gaps.length;
-          setHz(1000 / mean);
-        }
-        last = now;
-        setCount((n) => n + 1);
-      }
-      if (typeof next.inferenceMs === "number") {
-        setHistory((h) => (h.length >= 40 ? h.slice(-39) : h.slice()).concat(next.inferenceMs));
-      }
-      setFrame((prev) => ({ ...(prev || {}), ...next }));
-    };
-    const states = new PolicyFeed(STATE_URL, onFrame, setStatus);
-    const actions = new PolicyFeed(ACTION_URL, onFrame, setActionStatus);
-    stateFeed.current = states;
-    listen();
-    states.start();
-    actions.start();
-    return () => {
-      clearTimeout(quiet);
-      states.stop();
-      actions.stop();
-    };
-  }, []);
-
-  const source = (frame && frame.source) || null; // what the orchestrator says it is sending
-  const shown = source || wanted;
-
-  function switchTo(name) {
-    if (stateFeed.current && stateFeed.current.send({ source: name })) setWanted(name === source ? null : name);
-  }
-
-  let note = "";
-  if (status.state === "live") {
-    if (wanted) {
-      note = silent ? `No frames from ${SOURCE_NAMES[wanted]}. Check the orchestrator.` : `Switching to ${SOURCE_NAMES[wanted]}`;
-    } else if (silent) note = "No frames. Check the orchestrator.";
-    else if (actionStatus.state !== "live") note = "Policy server offline";
-  }
+  const g = frame?.vision?.global_vector
+  const sub = status === 'live' && g ? `Match ${Math.floor((g[1] * 180) / 60)}:${String(Math.floor(g[1] * 180) % 60).padStart(2, '0')} · ${hz.toFixed(1)} decisions per second` : 'Waiting for the policy server'
 
   return (
     <div className="app">
-      <header className="toolbar">
-        <div className="brand">Clash AI</div>
-        <div className="seg" role="group" aria-label="Source">
-          {Object.entries(SOURCE_NAMES).map(([name, label]) => (
-            <button
-              key={name}
-              type="button"
-              data-source={name}
-              className={source === name ? "on" : ""}
-              aria-pressed={source === name}
-              disabled={status.state !== "live"}
-              onClick={() => switchTo(name)}
-            >
-              {label}
-            </button>
-          ))}
+      <Sprite />
+      <Sidebar state={sb} setState={setSb} tab={tab} onTab={setTab} status={status} />
+      <div className="main">
+        <Topbar title={tab === 'live' ? 'Live battle' : 'Proof of learning'} lastAt={frame?.at} status={status} />
+        <div className="scroll">
+          {tab === 'live' ? (
+            <div className="page" data-stale={stale}>
+              <Heading title="Live battle" sub={sub} source={source} onSource={onSource} />
+              <div className="row-a">
+                <section className="card hero-card">
+                  <header className="card__h"><span>Board</span><em>{p ? `Plays slot ${p.action_card_slot || '–'} at ${p.action_zone_xy?.join(', ')}` : ''}</em></header>
+                  <div className="hero">
+                    <Arena board={frame?.board} heat={p?.heatmap_8x12} zone={p?.action_zone_xy} plays={p?.top3_plays} />
+                    <Hand vision={frame?.vision} policy={p} />
+                  </div>
+                </section>
+                <div className="stack">
+                  <Top3Card plays={p?.top3_plays} />
+                  <RecentCard log={hist.log} />
+                </div>
+              </div>
+              <div className="row-b">
+                <WinProbCard hist={hist} />
+                <ElixirCard hist={hist} />
+              </div>
+              <div className="grid3">
+                <EnemyElixirTile hist={hist} />
+                <LatencyTile lat={lat} />
+                <MatchCard vision={frame?.vision} status={status} hz={hz} lat={lat} frames={frames} board={frame?.board} />
+              </div>
+              <TowersCard towers={frame?.board?.towers} />
+            </div>
+          ) : <Proof />}
         </div>
-        <div className="seg" role="group" aria-label="View">
-          <button
-            type="button"
-            data-tab="battle"
-            className={tab === "battle" ? "on" : ""}
-            aria-pressed={tab === "battle"}
-            onClick={() => setTab("battle")}
-          >
-            Battle
-          </button>
-          <button
-            type="button"
-            data-tab="learning"
-            className={tab === "learning" ? "on" : ""}
-            aria-pressed={tab === "learning"}
-            onClick={() => setTab("learning")}
-          >
-            Proof of Learning
-          </button>
-        </div>
-        <div className="spacer" />
-        <div className="status">
-          <span className={status.state === "live" && !silent ? "dot live" : "dot"} />
-          <span data-status={status.state}>{status.state === "live" && silent ? "Connected" : statusText(status)}</span>
-          <span data-hz={hz.toFixed(2)}>{status.state === "live" ? `${hz.toFixed(1)} Hz` : ""}</span>
-          <span data-frames={count}>{count} frames</span>
-          <span className="endpoint">{STATE_URL.replace("ws://", "")}</span>
-          <span className="alert" role="status">{note}</span>
-        </div>
-      </header>
-      <main className="stage">
-        {tab === "battle" ? (
-          <div className="battle">
-            <Arena frame={frame} source={shown} />
-            <WinBar prob={frame ? frame.winProb : null} />
-            <Rail frame={frame} history={history} />
-          </div>
-        ) : (
-          <Learning />
-        )}
-      </main>
+      </div>
     </div>
-  );
+  )
 }
