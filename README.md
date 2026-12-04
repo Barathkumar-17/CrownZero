@@ -80,7 +80,7 @@ A second, self-contained training stack trains `ClashRoyaleNet` (ResNet CNN + re
 | Module | Contents |
 |---|---|
 | `ml/league_model.py` | `ClashRoyaleNet` and its three ablation variants (`sparse_mlp`, `spatial_cnn`, `final`) |
-| `ml/train_bc.py`, `ml/train_ppo_league.py`, `ml/finetune_live.py` | BC warm-start, 3-stage curriculum PPO + league, sim-to-real calibration |
+| `ml/train_bc_league.py`, `ml/train_ppo_league.py`, `ml/finetune_live.py` | BC warm-start, 3-stage curriculum PPO + league, sim-to-real calibration |
 | `ml/configs/` | BC, reward sweep and the four tracked ablation configs |
 | `sim/league_env.py` | `ClashRoyaleEnv` / `VectorizedClashEnv`, a pure-Python 2 Hz simulator |
 | `sim/league_opponents.py`, `sim/league_domain_rand.py` | Its scripted opponents and domain randomisation |
