@@ -16,6 +16,12 @@ as screen fractions (0..1, origin top-left). Sources: the executor's tap log, or
 A play with no matching arena tap keeps action_zone_xy = None.
 
 Every label is checked with contracts.validators.validate_action_for_state before it is kept.
+
+Accuracy (accuracy_report): every arena tap in the tap log is a ground-truth play mark (hand-card taps are
+ignored). The first N marks are paired with the nearest inferred play within 1.0 s, each play used at
+most once, and the match rate is checked against the >= 85% on 20 marks target (AGENT_MASTER_SPEC
+section 4). Built and tested on synthetic states and taps only: no real recorded match with a tap
+log exists yet.
 """
 
 from __future__ import annotations
@@ -181,6 +187,62 @@ def infer(frames: Sequence[StateFrame], taps: Iterable[Tap] = (), arena: Sequenc
             used.add(j)
         out.labels.append(Label(i, a.timestamp_ms, "play", head1, zone, card, note))
     return out
+
+
+ACCURACY_TARGET, ACCURACY_MARKS = 0.85, 20  # AGENT_MASTER_SPEC section 4: >= 85% on 20 marks
+
+
+def accuracy_report(frames: Sequence[StateFrame], taps: Iterable[Tap], arena: Sequence[float] | None = None,
+                    first_n: int = 20, window_ms: int = PLAY_WINDOW_MS) -> dict:
+    """Score inferred plays against arena taps used as ground-truth play marks.
+
+    The first ``first_n`` arena taps (in time order) are paired with inferred plays, nearest
+    |tap.timestamp_ms - label.timestamp_ms| first, each play and mark used at most once, and only
+    pairs within ``window_ms``. Unmatched plays (possible false positives) are those not paired that
+    fall no later than the last scored mark + ``window_ms``.
+    """
+    taps = sorted(taps, key=lambda t: t.timestamp_ms)
+    if arena is None:
+        arena = load_arena()
+    marks = [(t, z) for t in taps if (z := tap_to_zone(t, arena)) is not None][:first_n]
+    plays = [l for l in infer(frames, taps, arena).labels if l.kind == "play"]
+    pairs = sorted((abs(t.timestamp_ms - l.timestamp_ms), m, p) for m, (t, _) in enumerate(marks)
+                   for p, l in enumerate(plays) if abs(t.timestamp_ms - l.timestamp_ms) <= window_ms)
+    match: dict[int, int] = {}
+    for _, m, p in pairs:
+        if m not in match and p not in match.values():
+            match[m] = p
+    rows = []
+    for m, (t, z) in enumerate(marks):
+        l = plays[match[m]] if m in match else None
+        rows.append({"tap_timestamp_ms": t.timestamp_ms, "tap_zone": list(z),
+                     "play": None if l is None else {"index": l.index, "timestamp_ms": l.timestamp_ms,
+                                                     "action_card_slot": l.action_card_slot, "card_id": l.card_id,
+                                                     "action_zone_xy": None if l.action_zone_xy is None else list(l.action_zone_xy)},
+                     "dt_ms": None if l is None else t.timestamp_ms - l.timestamp_ms})
+    horizon = marks[-1][0].timestamp_ms + window_ms if marks else None
+    unmatched = [label_record(l) for p, l in enumerate(plays)
+                 if p not in match.values() and horizon is not None and l.timestamp_ms <= horizon]
+    rate = len(match) / len(marks) if marks else 0.0
+    return {"rows": rows, "window_ms": window_ms, "marks": len(marks), "matched": len(match), "match_rate": rate,
+            "meets_target": len(marks) >= ACCURACY_MARKS and rate >= ACCURACY_TARGET, "unmatched_plays": unmatched}
+
+
+def format_accuracy(report: dict) -> str:
+    """One line per mark (the tap next to its matched play), then the match-rate summary."""
+    lines, window_ms = [], report["window_ms"]
+    for n, r in enumerate(report["rows"], 1):
+        mark = f"mark {n:2d} t={r['tap_timestamp_ms']}ms zone={r['tap_zone']}"
+        p = r["play"]
+        lines.append(f"{mark} -> no play within {window_ms / 1000:.1f} s" if p is None else
+                     f"{mark} -> play #{p['index']} t={p['timestamp_ms']}ms slot={p['action_card_slot']} "
+                     f"card={p['card_id']} zone={p['action_zone_xy']} dt={r['dt_ms']}ms")
+    verdict = ("meets" if report["meets_target"] else
+               "too few marks for" if report["marks"] < ACCURACY_MARKS else "below")
+    lines.append(f"match rate {report['matched']}/{report['marks']} = {report['match_rate']:.1%} "
+                 f"({verdict} the {ACCURACY_TARGET:.0%} target on {ACCURACY_MARKS} marks); "
+                 f"unmatched inferred plays: {len(report['unmatched_plays'])}")
+    return "\n".join(lines)
 
 
 def label_record(label: Label) -> dict:
