@@ -313,7 +313,7 @@ Record a match for training (states, frames and finger taps):
 # PPO stage 1 from blank weights in the simulator (scripted bots as opponents only). Reproduces checkpoints/v1-ppo-s1_*:
 .venv/bin/python ml/train_ppo.py --config ml/configs/ppo.yaml --export-dir checkpoints --export-tag v1-ppo-s1
 .venv/bin/python ml/train_ppo.py --config ml/configs/ppo.yaml --resume runs/<run>/last.pt   # continue a run
-.venv/bin/python ml/train_bc.py --config ml/configs/bc.yaml --max-minutes 2      # blank-weight BC smoke test on synthetic data -> runs/
+.venv/bin/python ml/train_bc.py --config ml/configs/ablation_bc_default.yaml --data <league.npz> --out runs/bc --epochs 1 --no-wandb --device cpu   # league BC smoke test; <league.npz> from scripts/prepare_recordings.py or scripts/run_all_ablations.py -> runs/bc/best_bc.pt
 .venv/bin/python export/export_ts.py --ckpt runs/<run>/best.pt --tag bc-<run>   # export trained weights -> checkpoints/
 ```
 
