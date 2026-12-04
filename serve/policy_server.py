@@ -1,0 +1,154 @@
+"""Local CPU policy server: 2 Hz states in, policy_to_executor_and_ui messages out.
+
+    python -m serve.policy_server --model policy.pt     # reads ws://127.0.0.1:8765, serves ws://127.0.0.1:8766
+
+Model file: a TorchScript module, forward(spatial[1,56,16,12], global[1,20]) -> dict with
+card_logits [1,5], zone_logits [1,96] (or [1,5,96], one row per head-1 choice), win_logit [1], enemy_elixir [1] (0..10).
+spatial is 4 frames on the channel axis, oldest first; a new match starts with its first frame repeated 4 times.
+Load only model files from our own training: a TorchScript file is a program, and weights_only does not apply to it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import time
+from collections import deque
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from contracts.validators import (
+    CARD_MASK_SHAPE, DECK, G_HAND_IDS, G_TIME, SCHEMA, SCHEMA_VERSION, TILE_MASK_SHAPE,
+    ContractError, StateFrame, validate_action_message, validate_state_message,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+STATE_URL, HOST, PORT = "ws://127.0.0.1:8765", "127.0.0.1", 8766
+CARDS = {c["id"]: c for c in DECK}
+MASKED = -1e9
+NEW_MATCH_GAP_MS = 5000
+ZONES = TILE_MASK_SHAPE[0] * TILE_MASK_SHAPE[1]
+
+
+def legality(frame: StateFrame) -> tuple[np.ndarray, np.ndarray]:
+    """-> card mask [5], zone mask [5,96]. Wait is always legal; spells ignore the tile mask."""
+    cards = frame.legal_card_mask.astype(bool)
+    zones = np.ones((len(cards), ZONES), bool)
+    for slot, card_id in enumerate(frame.global_vector[G_HAND_IDS].astype(int), start=1):
+        if card_id < 0:
+            cards[slot] = False
+        elif not CARDS[card_id]["is_spell"]:
+            zones[slot] = frame.legal_tile_mask.ravel()
+            cards[slot] &= zones[slot].any()
+    return cards, zones
+
+
+class Policy:
+    def __init__(self, path: Path | str):
+        self.model = torch.jit.load(str(path), map_location="cpu").eval()
+        n = sum(p.numel() for p in self.model.parameters())
+        if n >= SCHEMA["model_constraints"]["max_parameters"]:
+            raise ValueError(f"{path}: {n} parameters is over the contract's cap")
+        self.frames: deque[np.ndarray] = deque(maxlen=SCHEMA["frame_stack"])
+        self.last: StateFrame | None = None
+        for _ in range(20):  # TorchScript optimises during the first calls
+            self._forward(np.zeros(SCHEMA["observation_spec"]["stacked_spatial_input_shape"], np.float32), np.zeros(20, np.float32))
+
+    def _forward(self, spatial: np.ndarray, glob: np.ndarray) -> dict[str, np.ndarray]:
+        with torch.inference_mode():
+            out = self.model(torch.from_numpy(spatial)[None], torch.from_numpy(glob)[None])
+        return {k: v.detach().double().numpy() for k, v in out.items()}
+
+    def _push(self, f: StateFrame) -> None:
+        p = self.last
+        if p is None or f.source != p.source or f.global_vector[G_TIME] < p.global_vector[G_TIME] - 0.02 \
+                or abs(f.timestamp_ms - p.timestamp_ms) > NEW_MATCH_GAP_MS:
+            self.frames.clear()
+            self.frames.extend([f.spatial_grid] * (self.frames.maxlen - 1))
+        self.frames.append(f.spatial_grid)
+        self.last = f
+
+    def act(self, frame: StateFrame) -> dict:
+        """Action message for one state; its timestamp_ms is the state's, so the two can be matched."""
+        t0 = time.perf_counter()
+        self._push(frame)
+        out = self._forward(np.concatenate(self.frames), frame.global_vector.astype(np.float32))
+        if not all(np.isfinite(v).all() for v in out.values()):
+            raise ContractError("model output contains NaN or Inf")
+        cards, zones = legality(frame)
+        card_p = softmax(np.where(cards, out["card_logits"].reshape(CARD_MASK_SHAPE), MASKED))
+        zone_p = softmax(np.where(zones, out["zone_logits"].reshape(-1, ZONES), MASKED))  # [5,96]
+        slot = int(card_p.argmax())
+        joint = np.where(cards[:, None] & zones, card_p[:, None] * zone_p, 0)[1:]  # plays only, wait excluded
+        shown = slot or 1 + int(card_p[1:].argmax())  # while waiting, the heatmap shows the likeliest play
+        ids = frame.global_vector[G_HAND_IDS].astype(int)
+        top = [divmod(int(k), ZONES) for k in joint.ravel().argsort()[::-1][:3] if joint.flat[k] > 0]
+        rc = lambda z: [int(v) for v in divmod(int(z), TILE_MASK_SHAPE[1])]
+        msg = {
+            "schema_version": SCHEMA_VERSION,
+            "timestamp_ms": frame.timestamp_ms,
+            "action_card_slot": slot,
+            "action_zone_xy": rc(zone_p[slot].argmax()) if slot else [0, 0],  # [row, col]
+            "heatmap_8x12": (zone_p[shown] * cards[shown]).reshape(TILE_MASK_SHAPE).tolist(),
+            "top3_plays": [{"card": CARDS[ids[s]]["name"], "zone": rc(z), "prob": float(joint[s, z])} for s, z in top],
+            "win_prob": float(1 / (1 + np.exp(-np.clip(out["win_logit"].item(), -50, 50)))),
+            "est_enemy_elixir": float(np.clip(out["enemy_elixir"].item(), 0, 10)),
+            "inference_ms": (time.perf_counter() - t0) * 1000,
+        }
+        return validate_action_message(msg)
+
+
+def softmax(x: np.ndarray) -> np.ndarray:
+    e = np.exp(x - x.max(-1, keepdims=True))
+    return e / e.sum(-1, keepdims=True)
+
+
+async def run(policy: Policy, state_url: str = STATE_URL, host: str = HOST, port: int = PORT) -> None:
+    from websockets.asyncio.client import connect
+    from websockets.asyncio.server import broadcast, serve
+    from websockets.exceptions import WebSocketException
+
+    clients: set = set()
+
+    async def subscribe(ws):
+        clients.add(ws)
+        try:
+            await ws.wait_closed()
+        finally:
+            clients.discard(ws)
+
+    async with serve(subscribe, host, port):
+        print(f"[policy] {state_url} -> ws://{host}:{port}", flush=True)
+        while True:
+            try:
+                async with connect(state_url) as states:
+                    async for raw in states:
+                        try:
+                            action = policy.act(validate_state_message(raw))
+                        except ContractError as e:
+                            print(f"[policy] skipped state: {e}", flush=True)
+                            continue
+                        broadcast(clients, json.dumps(action))  # never waits for a slow or dead UI
+            except (OSError, WebSocketException):
+                pass
+            await asyncio.sleep(0.25)  # publisher is down or restarting
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--model", type=Path, default=os.environ.get("POLICY_MODEL", REPO_ROOT / "stable_release/policy.pt"))
+    p.add_argument("--state-url", default=STATE_URL)
+    p.add_argument("--port", type=int, default=PORT)
+    a = p.parse_args()
+    try:
+        asyncio.run(run(Policy(a.model), a.state_url, port=a.port))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
