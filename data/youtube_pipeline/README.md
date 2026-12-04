@@ -34,3 +34,6 @@ These are plain data, not trained policies, so the Forbidden rule allows them. N
 | Kaggle battle-log dumps | Deck, trophies and result per match, millions of matches | Check each dataset's own license before use | No frames or actions. Useful only for win-rate stats of the locked deck. |
 
 Plan: keep the 26 YouTube videos as the locked-deck behaviour-cloning set, use the TV-replay frames and KataCR boxes to train the state extractor, and treat IL_Replay rows that pass the deck filter as extra action labels.
+
+### IL_Replay deck filter
+`data/public_datasets/filter_il_replay.py` keeps only player decks with 6+ locked cards and writes their card plays (card id, time, arena cell) as JSONL. Run it on Muse or Colab, because it downloads the 563 MB dataset from Hugging Face. Expect very few rows: a server-side check on part of the data found no match where knight, archers, giant, musketeer, valkyrie and minions all appear.
