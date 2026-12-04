@@ -1,6 +1,7 @@
 """Phone frame -> canonical state (contracts/state_schema.json): spatial [14,16,12], global [20].
 
   python vision/state_extractor.py live OUT_DIR [max_seconds]   record a running match at 2 Hz
+  python vision/state_extractor.py replay DIR                   re-extract a recording offline
   python vision/state_extractor.py overlay IMAGE OUT_PNG        draw calibration boxes
 Unreadable values are listed in `uncertain`, never silently trusted.
 """
@@ -24,11 +25,13 @@ def crop(im, b):
 
 
 def card_key(art):
-    """Centre of the card art, grey and contrast-normalised (cards grey out when unaffordable)."""
+    """Card art, locally contrast-normalised so the grey-out and the light recharge wipe mostly cancel."""
     h, w = art.shape[:2]
-    g = cv2.cvtColor(art[int(.18 * h):int(.68 * h), int(.18 * w):int(.82 * w)], cv2.COLOR_RGB2GRAY)
-    g = cv2.resize(g, (32, 32), interpolation=cv2.INTER_AREA).astype(np.float32)
-    return (g - g.mean()) / (g.std() + 1e-6)
+    g = cv2.cvtColor(art[int(.16 * h):int(.72 * h), int(.14 * w):int(.86 * w)], cv2.COLOR_RGB2GRAY)
+    g = cv2.resize(g, (48, 48), interpolation=cv2.INTER_AREA).astype(np.float32)
+    d = g - cv2.GaussianBlur(g, (0, 0), 4)
+    d = np.clip(d / (np.sqrt(cv2.GaussianBlur(d * d, (0, 0), 5)) + 3), -2.5, 2.5)
+    return cv2.GaussianBlur(d, (0, 0), 1).ravel() / (np.linalg.norm(cv2.GaussianBlur(d, (0, 0), 1)) + 1e-6)
 
 
 def glyphs(im):
@@ -59,6 +62,9 @@ def bar_fill(im, box, ally):
     return 0.01 if empty.mean() > 0.8 else None    # alive, but the sliver is under one pixel
 
 
+EMPTY, CARD_MIN = -1, 0.5
+
+
 class Extractor:
     def __init__(self):
         z = np.load(HERE / "templates.npz")
@@ -66,7 +72,7 @@ class Extractor:
         self.cards, self.names, self.costs = z["cards"], [str(n) for n in z["card_names"]], z["card_costs"]
         self.hp = dict.fromkeys(TOWERS, 1.0)
         self.gone = dict.fromkeys(TOWERS, 0)
-        self.hand, self.pending, self.last_play, self.start = None, None, MATCH_S, None
+        self.slots, self.last_play, self.ref = [None] * 4, MATCH_S, None
 
     def timer(self, im):
         gs = glyphs(im)
@@ -80,12 +86,34 @@ class Extractor:
             out.append(int(self.digit_labels[d.argmin()]))
         return out[0] * 60 + out[1] * 10 + out[2] if out[1] < 6 and out[0] <= 3 else None
 
-    def card(self, im, box):
-        s = (self.cards * card_key(crop(im, box))).mean((1, 2))
-        return int(s.argmax()) if s.max() > 0.6 else None
+    def card(self, im, box, hand=True):
+        """-> template index, EMPTY, or None if unreadable. Selected cards sit ~1.5% higher."""
+        best, k = 0, None
+        for dy in (0, -.0075, -.0150) if hand else (0,):
+            sc = self.cards @ card_key(crop(im, [box[0], box[1] + dy, box[2], box[3] + dy]))
+            if sc.max() > best:
+                best, k = sc.max(), int(sc.argmax())
+        if best > CARD_MIN:
+            return k
+        c = crop(im, box).astype(int)
+        blue = (c[..., 2] > c[..., 0] + 50) & (c[..., 0] < 60)
+        return EMPTY if hand and blue.mean() > .9 else None
+
+    def shake(self, im):
+        """Camera-shake offset (screen fractions) from static scenery, relative to the first match frame."""
+        H, W = im.shape[:2]
+        x0, y0, x1, y1 = CAL["shake_patch"]
+        g = cv2.cvtColor(im, cv2.COLOR_RGB2GRAY)
+        x0, y0, x1, y1, p = int(x0 * W), int(y0 * H), int(x1 * W), int(y1 * H), 10
+        if self.ref is None:
+            self.ref = g[y0:y1, x0:x1].copy()
+        m = cv2.matchTemplate(g[y0 - p:y1 + p, x0 - p:x1 + p], self.ref, cv2.TM_CCOEFF_NORMED)
+        _, v, _, (x, y) = cv2.minMaxLoc(m)
+        return ((x - p) / W, (y - p) / H) if v > .8 else (0, 0)
 
     def tower(self, im, t, unc, field):
-        c = CAL["towers"][t]
+        dx, dy = self.off
+        c = {k: [v[0] + dx, v[1] + dy, v[2] + dx, v[3] + dy] if v and k != "tiles" else v for k, v in CAL["towers"][t].items()}
         if "idle_crown" in c and gold(im, c["idle_crown"]):
             self.hp[t], self.gone[t] = 1.0, 0  # king HP bar is hidden until the king is activated
         elif c["bar"] and gold(im, c["crown"]):
@@ -120,30 +148,30 @@ class Extractor:
         unc.append("global_3")  # overtime screen never seen: 0 is a default, not a reading
 
         hand = [self.card(im, b) for b in CAL["hand_slots"]]
-        nxt = self.card(im, CAL["next_card"])
+        nxt = self.card(im, CAL["next_card"], hand=False)
         mask = np.array([1, 0, 0, 0, 0], np.uint8)
         for i, k in enumerate(hand):
             if k is None:
                 g[4 + i] = -1
                 unc += [f"global_{4 + i}", f"global_{8 + i}"]
+            elif k == EMPTY:
+                g[4 + i] = -1
             else:
                 g[4 + i], g[8 + i] = LOCKED.get(self.names[k], -1), self.costs[k] / 10
                 mask[1 + i] = self.costs[k] <= elixir
         g[12] = LOCKED.get(self.names[nxt], -1) if nxt is not None else -1
         if nxt is None:
             unc.append("global_12")
-        if None not in hand and hand != self.hand:  # hand changed on two consecutive reads -> a card was played
-            if self.hand is None or hand == self.pending:
-                if self.hand is not None:
-                    self.last_play = left
-                self.hand = hand
-            self.pending = hand
-        if self.start is None:
-            self.start = left
-        if self.last_play == MATCH_S and self.start < 170:  # joined mid-match: earlier plays were not seen
-            unc.append("global_19")
+        for i, k in enumerate(hand):  # a known card leaving its slot = a play
+            if k is None:
+                continue
+            name = "empty" if k == EMPTY else self.names[k]
+            if self.slots[i] not in (None, "empty", name):
+                self.last_play = left
+            self.slots[i] = name
         g[19] = np.clip((self.last_play - left) / PLAY_NORM_S, 0, 1)
 
+        self.off = self.shake(im)
         for i, t in enumerate(TOWERS):
             g[13 + i] = self.tower(im, t, unc, f"global_{13 + i}")
 
@@ -163,7 +191,7 @@ class Extractor:
         # ASSUMPTION: the 8x12 tactical grid spans the whole arena (spells target the enemy side); legal = both rows legal
         tile = sp[13].reshape(8, 2, 12).min(1).astype(np.uint8)
         return dict(spatial=sp, glob=g, card_mask=mask, tile_mask=tile, uncertain=sorted(set(unc)), time_left=left,
-                    cards=[self.names[k] if k is not None else None for k in hand + [nxt]])
+                    cards=[None if k is None else "empty" if k == EMPTY else self.names[k] for k in hand + [nxt]])
 
 
 def message(s, ts):
@@ -239,14 +267,34 @@ def live(out, max_s=170.0):
         cap.close()
     if not rows:
         sys.exit("no match frames seen")
+    save(out, rows)
+    print(f"extract_p95={np.percentile(ms, 95):.1f}ms")
+
+
+def save(out, rows):
     sp, g, cm, tm, ts, stale = map(np.stack, zip(*rows))
     np.savez_compressed(out / "states.npz", spatial_grid=sp, global_vector=g, legal_card_mask=cm, legal_tile_mask=tm, timestamps=ts)
     validate(sp, g, cm, tm)
-    print(f"VALID rows={len(rows)} span={(ts[-1] - ts[0]) / 1000:.1f}s unique_frames={len(set(ts))} stale={stale.sum()} extract_p95={np.percentile(ms, 95):.1f}ms")
+    print(f"VALID rows={len(rows)} span={(ts[-1] - ts[0]) / 1000:.1f}s unique_frames={len(set(ts))} stale={stale.sum()}")
+
+
+def replay(out):
+    """Re-extract a finished recording from its saved frames, keeping the original timestamps."""
+    out, ex, rows = Path(out), Extractor(), []
+    rep = [json.loads(l) for l in open(out / "extraction_report.jsonl")]
+    for r in rep:
+        s = ex(cv2.cvtColor(cv2.imread(str(out / f"frames/{r['i']:04d}.png")), cv2.COLOR_BGR2RGB))
+        r.update(time_left_s=s["time_left"], cards=s["cards"], uncertain_fields=s["uncertain"], re_extracted=True)
+        rows.append((s, r["frame_ms"], r["stale"]))
+    (out / "extraction_report.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rep))
+    (out / "states.jsonl").write_text("".join(json.dumps(message(s, t)) + "\n" for s, t, _ in rows))
+    save(out, [(s["spatial"], s["glob"], s["card_mask"], s["tile_mask"], t, st) for s, t, st in rows])
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "live":
         live(sys.argv[2], float(sys.argv[3]) if len(sys.argv) > 3 else 170.0)
+    elif sys.argv[1] == "replay":
+        replay(sys.argv[2])
     else:
         cv2.imwrite(sys.argv[3], overlay(cv2.cvtColor(cv2.imread(sys.argv[2]), cv2.COLOR_BGR2RGB)))

@@ -11,6 +11,27 @@ TIMES = {2: "2:27", 6: "2:25", 10: "2:23", 14: "2:21", 19: "2:19", 23: "2:17", 2
          43: "2:07", 47: "2:05", 51: "2:03", 55: "2:01", 59: "1:59", 63: "1:56", 68: "1:54", 72: "1:52", 76: "1:50", 80: "1:48",
          84: "1:46", 89: "1:44", 93: "1:42", 97: "1:39", 102: "1:37", 106: "1:35", 110: "1:33", 114: None, 119: None}
 
+def cards_match():
+    """Second recording: cards played by hand, towers under fire, camera shake. Labels read by eye."""
+    g, d, m, t, k, l, v, T, e = "goblin_barrel", "baby_dragon", "mini_pekka", "dart_goblin", "knight", "the_log", "valkyrie", "tesla", "empty"
+    hands = {0: [g, d, m, t, k], 31: [g, d, m, t, k], 37: [k, d, m, t, T], 40: [k, e, m, t, T], 42: [k, e, m, e, T], 51: [k, T, m, v, l],
+             54: [e, T, m, v, l], 57: [l, T, m, v, g], 65: [e, T, m, v, g], 76: [g, T, m, v, d], 83: [e, T, m, v, d], 95: [d, T, m, v, t], 108: [d, T, t, v, k]}
+    elixir = {0: 8, 31: 10, 35: 7, 37: 7, 40: 3, 42: 1, 45: 1, 51: 2, 54: 0, 57: 1, 65: 0, 76: 2, 79: 2, 83: 0, 92: 2, 108: 1}
+    left = {73: 2021, 75: 1870, 76: 1457, 77: 1306, 78: 1155, 79: 591, 81: 289}
+    right = {75: 2172, 76: 1648, 78: 1454, 79: 1319, 80: 1125, 81: 990, 82: 796, 83: 661, 84: 467, 85: 332, 86: 138, 87: 3}
+    king = {85: 5304, 96: 4725, 99: 4121, 103: 2930, 106: 1884}
+    ex, plays = Extractor(), []
+    for i in range(109):
+        before = ex.last_play
+        s = ex(cv2.cvtColor(cv2.imread(str(D.parents[1] / f"phone_live_sample_000_cards/frames/{i:04d}.png")), cv2.COLOR_BGR2RGB))
+        if ex.last_play != before: plays.append(i)
+        if i in hands: assert s["cards"] == hands[i], (i, s["cards"])
+        if i in elixir: assert round(s["glob"][0] * 10) == elixir[i], (i, s["glob"][0])
+        for j, truth, top in ((13, left, 2172), (14, right, 2172), (15, king, 5304)):
+            if i in truth: assert abs(s["glob"][j] - truth[i] / top) < .035, (i, j, s["glob"][j], truth[i] / top)
+    assert plays == [32, 38, 41, 53, 65, 81, 103], plays
+
+
 if __name__ == "__main__":
     ex, S = Extractor(), {}
     for i, t in TIMES.items():
@@ -28,4 +49,5 @@ if __name__ == "__main__":
     assert taps(0, 0, 0, 1080, 2408)[1][1] < taps(0, 7, 0, 1080, 2408)[1][1]
     s = Extractor()(cv2.cvtColor(cv2.imread(str(D.parents[3] / "vision/debug/step_10_match.png")), cv2.COLOR_BGR2RGB))
     assert s["time_left"] == 171 and abs(s["glob"][0] - .9) < 1e-6   # second known elixir value
+    cards_match()
     print("ok")
