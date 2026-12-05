@@ -8,7 +8,7 @@ A compact deep learning agent, built from blank weights, that plays Clash Royale
 |---|---|
 | Model | `ClashRoyaleNet` v2 (**1,742,593 parameters**, cap: 10,000,000) and `SpatialPolicyNet` (3,822,567 parameters) |
 | Inference | Laptop CPU, 2 decisions per second (`ClashRoyaleNet` v2: CPU p95 **2.75 to 3.90 ms** over 500 passes on one laptop, budget under 15 ms; see [Latency](#latency)) |
-| Shipped checkpoint | `stable_release/v4-frozen/model.pt` (sha256 `68ad8d64`, trained from blank weights: Stage 0 BC + 7.93M RL steps on Rust vectorized sim; **87.5%** Stage 2 win rate, **+10.51** mean return vs 0.0% / -17.32 baseline) |
+| Shipped checkpoint | `stable_release/v4-frozen/model.pt` (sha256 `68ad8d64`, trained from blank weights: Stage 0 BC + 7.93M RL steps on Rust vectorized sim; **87.5%** Stage 2 win rate, **+10.51** mean return vs 0.0% / -17.32 baseline; simulator only, 24 episodes vs scripted bots: 87.5% (21/24) in the authors' run, 83.3% (20/24) in a reviewer's CPU re-run; see [Measured results](#measured-results)) |
 | Pretrained gameplay weights | None. Weights start random. |
 | External AI APIs | None, at training or inference time |
 | Hand-coded strategy | None. Only legality masking (elixir and placement rules). |
@@ -28,7 +28,7 @@ pip install -r requirements.txt
 python scripts/run_demo.py
 ```
 
-Open http://127.0.0.1:8080 (the script opens it for you). Press Ctrl+C to stop everything. The demo loads `stable_release/v4-frozen/model.pt` (1,742,593 parameters, sha256 `68ad8d64`), trained from blank random weights via Stage 0 BC and 7.93M steps of Curriculum PPO on the Rust vectorized simulator (87.5% win rate, +10.51 mean return over 24 Stage 2 episodes vs 0.0% / -17.32 for untrained init). To play live on a plugged-in Android phone via the dashboard's **Live USB Phone** toggle and record a proof video, run `python scripts/run_demo.py --live-adb --record-video runs/live_phone_proof.mp4`. Run `python scripts/run_demo.py --check` to verify that the required files exist.
+Open http://127.0.0.1:8080 (the script opens it for you). Press Ctrl+C to stop everything. The demo loads `stable_release/v4-frozen/model.pt` (1,742,593 parameters, sha256 `68ad8d64`), trained from blank random weights via Stage 0 BC and 7.93M steps of Curriculum PPO on the Rust vectorized simulator (87.5% win rate, +10.51 mean return over 24 Stage 2 episodes vs 0.0% / -17.32 for untrained init; simulator only, 24 episodes vs scripted bots: 87.5% (21/24) in the authors' run, 83.3% (20/24) in a reviewer's CPU re-run). To play live on a plugged-in Android phone via the dashboard's **Live USB Phone** toggle and record a proof video, run `python scripts/run_demo.py --live-adb --record-video runs/live_phone_proof.mp4`. Run `python scripts/run_demo.py --check` to verify that the required files exist.
 
 On macOS the pinned `torch==...+cpu` build is not published. If `pip install` fails there, install `torch` from PyPI first, then the other lines of `requirements.txt`.
 
@@ -233,7 +233,7 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 
 ### Status
 
-- **Done.** The full loop (phone capture, state extraction, policy server, tap executor, dashboard, watchdogs), the Rust vectorized simulator and Python simulator, the scripted opponents, the data labelling, the 7.93M-step trained `ClashRoyaleNet` v2 checkpoint (`stable_release/v4-frozen/model.pt`, 87.5% Stage 2 win rate, +10.51 mean return), and the automated submission audit are complete.
+- **Done.** The full loop (phone capture, state extraction, policy server, tap executor, dashboard, watchdogs), the Rust vectorized simulator and Python simulator, the scripted opponents, the data labelling, the 7.93M-step trained `ClashRoyaleNet` v2 checkpoint (`stable_release/v4-frozen/model.pt`, 87.5% Stage 2 win rate, +10.51 mean return; simulator only, 24 episodes vs scripted bots: 87.5% (21/24) in the authors' run, 83.3% (20/24) in a reviewer's CPU re-run), and the automated submission audit are complete.
 - **In progress.** Phone troop-type recognition on live frames continues to be expanded; the simulator fills all 14 spatial channels during training and simulator demos.
 - The dashboard Proof of learning panel (`ui/dashboard/public/learning/metrics.json`) includes the logged training curve alongside the earlier fast ablation baselines (`audit/logs/ablation_*.csv`). Full per-update CSV logs for the 7.93M-step run are committed in `audit/training_logs/train_run1_6.45M.csv` and `audit/training_logs/train_run2_7.93M.csv`.
 
@@ -254,7 +254,7 @@ The behavioural-cloning warm start of this stack learns from scripted teacher bo
 | `contracts/validators.py` | Message validation against `contracts/state_schema.json` v1.1.0 |
 | `data/augment.py` | 2x left-right mirror augmentation and `class_weights.json` |
 | `scripts/` | `train_from_recordings.py`, `run_all_ablations.py`, `freeze_release.py`, `stress_test_10_matches.py` |
-| `stable_release/v4-frozen/` | Frozen trained checkpoint with its config, `state_schema.json` v1.1.0, and SHA-256 manifest (`runs/local_rtx3050_rust_stage2/best.pt`, 1,742,593 params, sha256 `68ad8d64`, 7.93M RL steps, 87.5% Stage 2 win rate) |
+| `stable_release/v4-frozen/` | Frozen trained checkpoint with its config, `state_schema.json` v1.1.0, and SHA-256 manifest (`runs/local_rtx3050_rust_stage2/best.pt`, 1,742,593 params, sha256 `68ad8d64`, 7.93M RL steps, 87.5% Stage 2 win rate; simulator only, 24 episodes vs scripted bots: 87.5% (21/24) in the authors' run, 83.3% (20/24) in a reviewer's CPU re-run) |
 
 ```bash
 python scripts/eval_release.py --checkpoint stable_release/v4-frozen/model.pt --episodes 24 --seed 2026
@@ -265,7 +265,7 @@ python -m serve.policy_server --model stable_release/v4-frozen/model.pt
 python -m serve.orchestrator --source local_sim
 ```
 
-`audit/BENCHMARK_REPORT.md` and `audit/logs/final_checkpoint.csv` hold the verified 7.93M-step trained `Final Checkpoint` results (87.5% win rate, +10.51 mean return over 24 Stage 2 episodes), backed by the full training logs in `audit/training_logs/train_run1_6.45M.csv` and `audit/training_logs/train_run2_7.93M.csv`, alongside the earlier fast ablation baselines (`audit/logs/ablation_*.csv`). `docs/STATUS.md` tracks each slice, `docs/STAGE_PITCH_AND_QA.md` has the stage script, and [docs/FRIEND_TRAINING_GUIDE.md](docs/FRIEND_TRAINING_GUIDE.md) covers end-to-end training from screen recordings with `scripts/train_from_recordings.py`.
+`audit/BENCHMARK_REPORT.md` and `audit/logs/final_checkpoint.csv` hold the verified 7.93M-step trained `Final Checkpoint` results (87.5% win rate, +10.51 mean return over 24 Stage 2 episodes; simulator only, 24 episodes vs scripted bots: 87.5% (21/24) in the authors' run, 83.3% (20/24) in a reviewer's CPU re-run), backed by the full training logs in `audit/training_logs/train_run1_6.45M.csv` and `audit/training_logs/train_run2_7.93M.csv`, alongside the earlier fast ablation baselines (`audit/logs/ablation_*.csv`). `docs/STATUS.md` tracks each slice, `docs/STAGE_PITCH_AND_QA.md` has the stage script, and [docs/FRIEND_TRAINING_GUIDE.md](docs/FRIEND_TRAINING_GUIDE.md) covers end-to-end training from screen recordings with `scripts/train_from_recordings.py`.
 
 ## Quick start
 
@@ -336,7 +336,7 @@ The repository holds two stacks that share `vision/`, `contracts/`, and `data/`.
 | Training | `ml/train_bc.py`, `ml/train_ppo_league.py`, `ml/finetune_live.py` | `ml/train_bc.py`, `ml/train_ppo.py` |
 | Simulator | `sim/rust_vec_env.rs` + `sim/league_env.py`, `sim/league_opponents.py`, `sim/league_domain_rand.py` | `sim/env_wrapper.py` (RoyaleSim), `sim/scripted_opponents.py` |
 | Serving | `serve/league_orchestrator.py`, `serve/league_policy_server.py`, `serve/league_watchdogs.py` | `serve/orchestrator.py`, `serve/policy_server.py`, `serve/watchdogs.py` |
-| Checkpoints | `stable_release/v4-frozen/` (trained 7.93M-step checkpoint from `runs/local_rtx3050_rust_stage2/best.pt`, 1,742,593 params, sha256 `68ad8d64`, 87.5% Stage 2 win rate) | `checkpoints/` |
+| Checkpoints | `stable_release/v4-frozen/` (trained 7.93M-step checkpoint from `runs/local_rtx3050_rust_stage2/best.pt`, 1,742,593 params, sha256 `68ad8d64`, 87.5% Stage 2 win rate; simulator only, 24 episodes vs scripted bots: 87.5% (21/24) in the authors' run, 83.3% (20/24) in a reviewer's CPU re-run) | `checkpoints/` |
 | Dashboard feed | Yes, `serve/league_orchestrator.py` and `serve/mock_publisher.py` | No |
 | One command | `python scripts/run_demo.py` | The commands in [Quick start](#quick-start) |
 

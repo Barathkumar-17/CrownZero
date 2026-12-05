@@ -15,7 +15,7 @@ Here is how the loop works on a real phone:
 3. **Act.** A persistent USB shell taps the card and the arena tile on the phone in under 0.1 seconds.
 4. **Verify.** A live browser dashboard displays the board, the model's placement heatmap, its win estimate, and its latency, while an automated audit script checks our code for banned APIs, parameter limits, speed, and blank-weight learning.
 
-To train fast without paying for huge cloud clusters, we built a custom multi-threaded Rust simulator that runs 64 games at once across 12 CPU cores. Starting from blank random weights, our model climbed from 0.0% to 87.5% win rate against our Stage 2 simulator bots across 7.93 million training steps, cutting training loss by more than 43%.
+To train fast without paying for huge cloud clusters, we built a custom multi-threaded Rust simulator that runs 64 games at once across 12 CPU cores. Starting from blank random weights, our model climbed from 0.0% to 87.5% win rate against our Stage 2 simulator bots across 7.93 million training steps (24 episodes, simulator only; a reviewer's CPU re-run gave 83.3%, 20/24), cutting training loss by more than 43%.
 
 ## Why we chose this architecture and methodology
 
@@ -36,7 +36,7 @@ We treated this as a closed-loop robotics problem rather than an offline noteboo
 
 1. **Contract-first isolation.** We froze a single JSON state and action schema (`contracts/state_schema.json` v1.1.0) so the phone vision pipeline, the simulator, the trainer, the serving loop, and the dashboard can all be swapped or tested independently without breaking each other.
 2. **Fast simulation first, real phone second.** Real phone matches run at 2 decisions per second, which is far too slow for reinforcement learning. We built a Python simulator first for correctness, then ported the inner physics loop to C and Rust (`sim/rust_vec_env.rs`) to run 64 matches in parallel across 12 CPU cores.
-3. **Curriculum and ablations over guesswork.** We moved step by step: blank-weight smoke test, behavioral cloning warm-start, Stage 1 passive bot, Stage 2 aggressive and heavy bots (lifting win rate from 0.0% to 87.5% across 7.93M steps), and then Stage 3 multi-agent league self-play with exploiter bots.
+3. **Curriculum and ablations over guesswork.** We moved step by step: blank-weight smoke test, behavioral cloning warm-start, Stage 1 passive bot, Stage 2 aggressive and heavy bots (lifting win rate from 0.0% to 87.5% across 7.93M steps, simulator only, 24 episodes; a reviewer's CPU re-run gave 83.3%), and then Stage 3 multi-agent league self-play with exploiter bots.
 4. **Measure real-phone bottlenecks before tuning.** Testing on a physical phone exposed three real-world failures that never showed up in the simulator: a 10.5-second ffmpeg startup stall (fixed to 0.4 s), 226 ms tap overhead (fixed to 0.04 ms host wait with a persistent ADB shell), and a sim-to-real vision gap where phone troop detection missed roughly half of enemy units. We addressed that gap by adding 50% horizontal lane mirroring and phone-matched troop dropout directly into the Rust training loop, followed by live-frame ResFiT calibration.
 
 ## Live demo flow
@@ -48,7 +48,7 @@ We treated this as a closed-loop robotics problem rather than an offline noteboo
 
 ## Hard questions industry judges will ask
 
-### 1. Why does your model win 87.5% in the simulator but still lose matches on the real phone?
+### 1. Why does your model win 87.5% in the simulator (24 episodes vs scripted bots; 83.3% in a reviewer's re-run) but still lose matches on the real phone?
 
 This is the classic sim-to-real gap, the same problem robotics teams face when moving a policy from a simulator to a physical robot.
 
