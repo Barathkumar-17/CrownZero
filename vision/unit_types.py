@@ -75,14 +75,15 @@ def frame(rec, f):
 
 def build():
     feats, sides, units, recs = [], [], [], []
-    for r in csv.DictReader(open(HERE / "unit_labels.csv")):
-        if r["unit"] == "unknown":
-            continue
-        im, x, y = frame(r["recording"], int(r["frame"])), int(r["badge_x"]), int(r["badge_y"])
-        u = min(find_units(im), key=lambda u: abs(u["badge"][0] - x) + abs(u["badge"][1] - y))
-        if abs(u["badge"][0] - x) + abs(u["badge"][1] - y) > 12:
-            raise ValueError(f"badge not found again: {r}")
-        feats.append(feat(crop(im, u))), sides.append(r["side"]), units.append(r["unit"]), recs.append(r["recording"])
+    with open(HERE / "unit_labels.csv", encoding="utf-8", newline="") as fh:
+        for r in csv.DictReader(fh):
+            if r["unit"] == "unknown":
+                continue
+            im, x, y = frame(r["recording"], int(r["frame"])), int(r["badge_x"]), int(r["badge_y"])
+            u = min(find_units(im), key=lambda u: abs(u["badge"][0] - x) + abs(u["badge"][1] - y))
+            if abs(u["badge"][0] - x) + abs(u["badge"][1] - y) > 12:
+                raise ValueError(f"badge not found again: {r}")
+            feats.append(feat(crop(im, u))), sides.append(r["side"]), units.append(r["unit"]), recs.append(r["recording"])
     np.savez_compressed(REFS, feat=np.array(feats, np.float16), side=np.array(sides), unit=np.array(units), recording=np.array(recs))
     print(len(units), "references")
 

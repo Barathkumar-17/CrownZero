@@ -1,4 +1,4 @@
-import { memo } from 'react'
+import { memo, useMemo } from 'react'
 import { asset } from '../util.js'
 
 // Tower art is drawn at 1.5x its tile footprint (Board tuner: towerScale 1.5).
@@ -21,7 +21,7 @@ function visibleUnits(units) {
     .map((u) => ({ ...u, x: Math.min(114, Math.max(6, u.x)), y: Math.min(156, Math.max(12, u.y)) }))
 }
 
-export function Sprite() {
+export const Sprite = memo(function Sprite() {
   return (
     <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden="true" focusable="false">
       <defs>
@@ -40,7 +40,7 @@ export function Sprite() {
       </defs>
     </svg>
   )
-}
+})
 
 function Tower({ def, hp }) {
   const [, cx, cy, s, t, king] = def
@@ -97,12 +97,14 @@ function heatStyle(v, max) {
   return { '--s': (0.34 + 0.62 * Math.sqrt(n)).toFixed(3), '--n': n.toFixed(3), '--c': `rgba(${r},${g},${b},${(0.3 + 0.7 * n).toFixed(2)})` }
 }
 
-export default function Arena({ board, heat, zone, plays }) {
-  const flat = heat ? heat.flat() : []
-  const max = flat.reduce((m, v) => (v > m ? v : m), 0)
-  const cells = Array.from({ length: 96 }, (_, i) => flat[i] ?? 0)
+export default memo(function Arena({ board, heat, zone, plays }) {
+  const { cells, max } = useMemo(() => {
+    const flat = heat ? heat.flat() : []
+    const m = flat.reduce((acc, v) => (v > acc ? v : acc), 0)
+    return { cells: Array.from({ length: 96 }, (_, i) => flat[i] ?? 0), max: m }
+  }, [heat])
   const [r, c] = zone || [0, 0]
-  const units = visibleUnits(board?.units || [])
+  const units = useMemo(() => visibleUnits(board?.units || []), [board?.units])
   const allyCount = units.filter((u) => u.team === 'a').length
   const enemyCount = units.length - allyCount
   const label = `Battle arena with ${allyCount} ally and ${enemyCount} enemy units. ${zone ? `The policy places at row ${r + 1}, column ${c + 1} of the 8 by 12 grid on our half.` : 'No placement yet.'}`
@@ -118,4 +120,4 @@ export default function Arena({ board, heat, zone, plays }) {
       </svg>
     </div>
   )
-}
+})

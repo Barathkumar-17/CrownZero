@@ -47,7 +47,7 @@ class TapLogger:
 
     def _run(self, path, axes):
         try:
-            f = open(path, "w")
+            f = open(path, "w", encoding="utf-8")
         except OSError as e:  # a daemon thread would otherwise die without a word
             print(f"[tap_logger] cannot write {path}, taps are not logged: {e}", file=sys.stderr, flush=True)
             return
@@ -59,5 +59,8 @@ class TapLogger:
 
     def close(self):
         self.proc.kill()
-        self.proc.wait()
+        try:
+            self.proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
         self.thread.join(2)

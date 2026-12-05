@@ -47,7 +47,7 @@ def load_arena_box(path: Path = CALIBRATION_PATH) -> tuple[float, float, float, 
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         x0, y0, x1, y1 = data["arena"]
         return float(x0), float(y0), float(x1), float(y1)
-    except Exception:
+    except (OSError, KeyError, ValueError, TypeError, json.JSONDecodeError):
         return DEFAULT_ARENA_BOX
 
 
@@ -324,13 +324,13 @@ def _extract_folder_episode(
 
     try:
         from data import state_action_inferrer as sai
-    except Exception:
+    except ImportError:
         sai = None
 
     if sai is not None:
         try:
             state_frames = sai.load_states(states_path)
-        except Exception:
+        except (TypeError, ValueError, KeyError):
             state_frames = sai.load_states(states_path, stamp="1.1.0")
         if len(state_frames) < min_frames:
             print(

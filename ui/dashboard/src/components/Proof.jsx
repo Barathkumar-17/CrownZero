@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import { asset } from '../util.js'
 
 /* Proof of learning. Reads ./proof/metrics.json (exported from W&B, served from
@@ -85,42 +85,45 @@ function fromSingle(j) {
   return { runs: [run], meta: { mode: j.mode, is_real_run: j.is_real_run }, clips: j.clips }
 }
 
+function ClipPane({ label, src, videoRef }) {
+  return (
+    <figure style={{ margin: 0 }}>
+      <figcaption className="t-overline c" style={{ marginBottom: 10 }}>{label}</figcaption>
+      {src
+        ? <video ref={videoRef} src={asset(src)} aria-label={`${label} training replay clip`} muted loop playsInline preload="metadata" style={{ width: '100%', borderRadius: 'var(--radius-lg)', background: 'var(--bg-inset)', display: 'block', aspectRatio: '16 / 10', maxHeight: '38vh', objectFit: 'contain' }} />
+        : <div style={{ aspectRatio: '16 / 10', maxHeight: '38vh', borderRadius: 'var(--radius-lg)', background: 'var(--bg-inset)', display: 'grid', placeItems: 'center', color: 'var(--text-quiet)' }} className="t-data">Clip not exported yet</div>}
+    </figure>
+  )
+}
+
 function Clips({ clips }) {
   const a = useRef(null), b = useRef(null)
   const [playing, setPlaying] = useState(false)
   const toggle = () => {
     const vs = [a.current, b.current].filter(Boolean)
     if (playing) vs.forEach((v) => v.pause())
-    else vs.forEach((v) => v.play().catch(() => {}))
+    else vs.forEach((v) => v.play().catch((err) => { console.debug('Replay playback blocked:', err) }))
     setPlaying(!playing)
   }
   const restart = () => { [a.current, b.current].forEach((v) => { if (v) v.currentTime = 0 }) }
-  const Pane = ({ label, src, r }) => (
-    <figure style={{ margin: 0 }}>
-      <figcaption className="t-overline c" style={{ marginBottom: 10 }}>{label}</figcaption>
-      {src
-        ? <video ref={r} src={asset(src)} aria-label={`${label} training replay clip`} muted loop playsInline preload="metadata" style={{ width: '100%', borderRadius: 'var(--radius-lg)', background: 'var(--bg-inset)', display: 'block', aspectRatio: '16 / 10', maxHeight: '38vh', objectFit: 'contain' }} />
-        : <div style={{ aspectRatio: '16 / 10', maxHeight: '38vh', borderRadius: 'var(--radius-lg)', background: 'var(--bg-inset)', display: 'grid', placeItems: 'center', color: 'var(--text-quiet)' }} className="t-data">Clip not exported yet</div>}
-    </figure>
-  )
   return (
     <section className="lvl2" aria-label="Epoch 1 versus final comparison clips">
       <div className="hd"><h2 className="t-overline c" style={{ margin: 0 }}>Epoch 1 vs final</h2>
         <span className="seg" role="group" aria-label="Replay controls" style={{ padding: 3 }}><button type="button" onClick={toggle} aria-pressed={playing}>{playing ? 'Pause' : 'Play both'}</button><button type="button" onClick={restart}>Restart</button></span></div>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 'var(--space-5)', marginTop: 'var(--space-4)' }}>
-        <Pane label="Epoch 1" src={clips?.epoch1} r={a} />
-        <Pane label="Final" src={clips?.final} r={b} />
+        <ClipPane label="Epoch 1" src={clips?.epoch1} videoRef={a} />
+        <ClipPane label="Final" src={clips?.final} videoRef={b} />
       </div>
     </section>
   )
 }
 
-export default function Proof() {
+export default memo(function Proof() {
   const [m, setM] = useState(undefined)
   useEffect(() => {
     let live = true
     const get = (u) => fetch(asset(u), { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null))
-    get('learning/metrics.json').then((j) => fromRuns(j) || get('proof/metrics.json').then(fromSingle)).then((j) => live && setM(j)).catch(() => live && setM(null))
+    get('learning/metrics.json').then((j) => fromRuns(j) || get('proof/metrics.json').then(fromSingle)).then((j) => live && setM(j)).catch((err) => { console.warn('Could not load proof metrics:', err); if (live) setM(null) })
     return () => { live = false }
   }, [])
   return (
@@ -134,4 +137,4 @@ export default function Proof() {
       <Clips clips={m?.clips} />
     </div>
   )
-}
+})

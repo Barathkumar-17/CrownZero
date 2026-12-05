@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import os
 import time
 from collections import deque
@@ -26,10 +27,13 @@ from contracts.validators import (
     CARD_MASK_SHAPE, DECK, G_HAND_IDS, G_TIME, SCHEMA, SCHEMA_VERSION, TILE_MASK_SHAPE,
     ContractError, StateFrame, validate_action_message, validate_state_message,
 )
+from serve.ws_security import WS_MAX_SIZE, allowed_origins
+
+logger = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 STATE_URL, HOST, PORT = "ws://127.0.0.1:8765", "127.0.0.1", 8766
-ORIGINS = [None] + [f"http://{h}:{p}" for h in ("127.0.0.1", "localhost") for p in (4173, 5173, 8080)]
+ORIGINS = allowed_origins()
 CARDS = {c["id"]: c for c in DECK}
 OUTPUTS = ("card_logits", "zone_logits", "win_logit", "enemy_elixir")
 MASKED = -1e9
@@ -91,7 +95,8 @@ def _load_model(path: Path | str) -> torch.nn.Module:
 
         try:
             blob = torch.load(str(path), map_location="cpu", weights_only=True)
-        except Exception:
+        except Exception as exc:
+            logger.warning("weights_only=True load failed for %s (%s); falling back to weights_only=False", path, exc)
             blob = torch.load(str(path), map_location="cpu", weights_only=False)
         if isinstance(blob, torch.nn.Module):
             return blob.eval()
@@ -202,11 +207,11 @@ async def run(policy: Policy, state_url: str = STATE_URL, host: str = HOST, port
         finally:
             clients.discard(ws)
 
-    async with serve(subscribe, host, port, origins=ORIGINS):
+    async with serve(subscribe, host, port, origins=ORIGINS, max_size=WS_MAX_SIZE):
         print(f"[policy] {state_url} -> ws://{host}:{port}", flush=True)
         while True:
             try:
-                async with connect(state_url) as states:
+                async with connect(state_url, max_size=WS_MAX_SIZE) as states:
                     async for raw in states:
                         try:
                             action = policy.act(validate_state_message(raw))
@@ -214,8 +219,8 @@ async def run(policy: Policy, state_url: str = STATE_URL, host: str = HOST, port
                             print(f"[policy] skipped state: {e}", flush=True)
                             continue
                         broadcast(clients, json.dumps(action))  # never waits for a slow or dead UI
-            except (OSError, WebSocketException):
-                pass
+            except (OSError, WebSocketException) as exc:
+                logger.debug("state publisher connection lost (%s); retrying", exc)
             await asyncio.sleep(0.25)  # publisher is down or restarting
 
 

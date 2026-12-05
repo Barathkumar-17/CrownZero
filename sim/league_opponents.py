@@ -89,6 +89,7 @@ class ScriptedOpponent:
     ELIXIR_MAX = 10.0
     # Float32 elixir (cost / 10) is not exact. This slack only covers that error.
     ELIXIR_EPS = 1e-4
+    _ALL_SPELL_ZONES = tuple((r, c) for r in range(8) for c in range(12))
 
     def act(self, observation: dict) -> dict:
         """Return the next action for this observation."""
@@ -134,11 +135,7 @@ class ScriptedOpponent:
         """Every affordable hand card with the zones it may be played on."""
         elixir = ScriptedOpponent.elixir(global_vector)
         troops = ScriptedOpponent.troop_zones(spatial)
-        spells = tuple(
-            (r, c)
-            for r in range(ScriptedOpponent.TACTICAL_ROWS)
-            for c in range(ScriptedOpponent.TACTICAL_COLS)
-        )
+        spells = ScriptedOpponent._ALL_SPELL_ZONES
         plays = []
         for index in range(4):
             card_id = int(np.rint(float(global_vector[4 + index])))

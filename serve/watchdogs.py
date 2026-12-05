@@ -223,19 +223,28 @@ class Supervisor:
             deadline = time.monotonic() + grace_s
             for child in self.children.values():
                 p = child.proc
-                if p is None:
-                    continue
-                try:
-                    p.wait(timeout=max(0.0, deadline - time.monotonic()))
-                except subprocess.TimeoutExpired:
-                    if os.name == "nt":
-                        subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
-                    else:
+                if p is not None:
+                    try:
+                        p.wait(timeout=max(0.0, deadline - time.monotonic()))
+                    except subprocess.TimeoutExpired:
+                        if os.name == "nt":
+                            try:
+                                subprocess.run(
+                                    ["taskkill", "/F", "/T", "/PID", str(p.pid)],
+                                    capture_output=True,
+                                    timeout=10,
+                                )
+                            except (subprocess.TimeoutExpired, OSError):
+                                pass
+                        else:
+                            try:
+                                os.killpg(p.pid, signal.SIGKILL)
+                            except OSError:
+                                pass
                         try:
-                            os.killpg(p.pid, signal.SIGKILL)
-                        except OSError:
+                            p.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
                             pass
-                    p.wait()
                 if child.log and not child.log.closed:
                     child.log.close()
 
@@ -261,7 +270,13 @@ def main(argv: list[str] | None = None) -> None:
 
     children = dict(DEFAULT_CHILDREN)
     if args.config:
-        children.update(json.loads(args.config.read_text(encoding="utf-8")))
+        cfg = json.loads(args.config.read_text(encoding="utf-8"))
+        if not isinstance(cfg, dict) or not all(
+            isinstance(k, str) and isinstance(v, list) and v and all(isinstance(arg, str) for arg in v)
+            for k, v in cfg.items()
+        ):
+            raise SystemExit("config must be a JSON object mapping child names to non-empty lists of strings")
+        children.update(cfg)
     if args.mock_vision:
         children.pop("orchestrator", None)
         children["mock_vision"] = MOCK_VISION_CMD

@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import subprocess
 import threading
 import time
@@ -26,6 +27,9 @@ from contracts.validators import (
     DECISION_HZ, VALID_SOURCES, ContractError, StateFrame, encode_state_message, validate_action_message,
 )
 from serve.watchdogs import FrameFallback
+from serve.ws_security import WS_MAX_SIZE, allowed_origins
+
+logger = logging.getLogger(__name__)
 
 HOST, STATE_PORT = "127.0.0.1", 8765
 ACTION_URL = "ws://127.0.0.1:8766"
@@ -33,7 +37,7 @@ ACTION_WAIT_S = 0.25     # no action by then = no play this tick
 RETRY_S = 2.0            # pause between attempts to start a source, e.g. until the phone is plugged in
 MAX_STALE_S = 2.0        # after this a frozen source publishes nothing
 # Browsers may only connect from the dashboard dev/preview servers; None = non-browser clients.
-ORIGINS = [None] + [f"http://{h}:{p}" for h in ("127.0.0.1", "localhost") for p in (4173, 5173, 8080)]  # 8080 = `python -m ui.dashboard`
+ORIGINS = allowed_origins()
 
 
 class PhoneSource:
@@ -147,22 +151,25 @@ class Orchestrator:
         try:
             async for raw in ws:
                 try:
-                    wanted = json.loads(raw)["source"]
-                    if wanted not in self.sources:
+                    payload = json.loads(raw)
+                    if not isinstance(payload, dict):
+                        raise TypeError("control payload must be a JSON object")
+                    wanted = payload["source"]
+                    if not isinstance(wanted, str) or wanted not in self.sources:
                         raise ValueError(wanted)
                 except (ValueError, KeyError, TypeError) as e:
                     print(f"[orchestrator] ignored control message: {e!r}", flush=True)
                     continue
                 self.wanted = wanted
-        except WebSocketException:
-            pass
+        except WebSocketException as exc:
+            logger.debug("client websocket disconnected: %s", exc)
         finally:
             self.clients.discard(ws)
 
     async def _actions(self):
         while True:
             try:
-                async with connect(self.action_url) as ws:
+                async with connect(self.action_url, max_size=WS_MAX_SIZE) as ws:
                     async for raw in ws:
                         try:
                             action = validate_action_message(raw)
@@ -172,8 +179,8 @@ class Orchestrator:
                         fut = self.pending.get(action["timestamp_ms"])  # late or unknown actions are dropped
                         if fut and not fut.done():
                             fut.set_result(action)
-            except (OSError, WebSocketException):
-                pass
+            except (OSError, WebSocketException) as exc:
+                logger.debug("action feed connection lost (%s); retrying", exc)
             await asyncio.sleep(0.25)
 
     async def _tick(self, source, fallback: FrameFallback) -> None:
@@ -205,7 +212,7 @@ class Orchestrator:
         source, retry_at, receiver = None, 0.0, asyncio.create_task(self._actions())
         start_errors: dict[str, str] = {}  # last start failure per source, printed once until it changes
         try:
-            async with serve(self._client, HOST, self.port, origins=ORIGINS):
+            async with serve(self._client, HOST, self.port, origins=ORIGINS, max_size=WS_MAX_SIZE):
                 next_t = time.monotonic()
                 while True:
                     if self.wanted != self.current or not source and time.monotonic() >= retry_at:
@@ -238,7 +245,7 @@ class Orchestrator:
 
 
 async def switch(name: str, port: int) -> None:
-    async with connect(f"ws://{HOST}:{port}") as ws:
+    async with connect(f"ws://{HOST}:{port}", max_size=WS_MAX_SIZE) as ws:
         await ws.send(json.dumps({"source": name}))
 
 

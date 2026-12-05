@@ -343,6 +343,7 @@ def finetune_live(
 
     # Pre-index valid consecutive pairs (t, t+1) within the same episode for temporal smoothness.
     pair_indices = [i for i in range(n_samples - 1) if ep_all[i] == ep_all[i + 1]]
+    pair_tensor = torch.tensor(pair_indices, dtype=torch.long, device=device) if pair_indices else None
 
     epoch_losses: list[float] = []
     bs = max(1, min(batch_size, n_samples))
@@ -430,9 +431,10 @@ def finetune_live(
                 loss = anchor_kl * (kl_card + 0.5 * kl_zone) + 0.25 * win_cal
 
             # Temporal consistency on consecutive real phone frames (0.5s apart).
-            if pair_indices and temp_consistency_coef > 0.0:
-                sample_pairs = random.sample(pair_indices, k=min(len(pair_indices), bs))
-                p0 = torch.tensor(sample_pairs, dtype=torch.long, device=device)
+            if pair_tensor is not None and temp_consistency_coef > 0.0:
+                k_pairs = min(int(pair_tensor.shape[0]), bs)
+                sel = torch.randperm(int(pair_tensor.shape[0]), device=device)[:k_pairs]
+                p0 = pair_tensor[sel]
                 p1 = p0 + 1
                 o0 = model(sp_all[p0], gv_all[p0])
                 o1 = model(sp_all[p1], gv_all[p1])

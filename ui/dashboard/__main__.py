@@ -15,6 +15,7 @@ import http.server
 import os
 import re
 import sys
+import urllib.parse
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -26,12 +27,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     proof_dir: Path = HERE / "proof"
 
     def translate_path(self, path: str) -> str:
-        clean = path.split("?", 1)[0].split("#", 1)[0]
+        clean = urllib.parse.unquote(path.split("?", 1)[0].split("#", 1)[0])
         if clean.startswith("/proof/") and self.proof_dir.is_dir():
             base = self.proof_dir.resolve()
-            candidate = (base / clean[len("/proof/") :].lstrip("/\\")).resolve()
+            rel = clean[len("/proof/") :].lstrip("/\\")
+            candidate = (base / rel).resolve()
             if candidate.is_relative_to(base):
                 return str(candidate)
+            return str(base / "__forbidden__")
         return super().translate_path(path)
 
     def end_headers(self) -> None:
@@ -55,27 +58,47 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if not rng or not os.path.isfile(path):
             return super().send_head()
         m = re.match(r"bytes=(\d*)-(\d*)$", rng.strip())
-        size = os.path.getsize(path)
         if not m or (m.group(1) == "" and m.group(2) == ""):
             return super().send_head()
-        if m.group(1) == "":
-            start, end = max(0, size - int(m.group(2))), size - 1
-        else:
-            start = int(m.group(1))
-            end = int(m.group(2)) if m.group(2) else size - 1
-        end = min(end, size - 1)
-        if start > end:
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            self.send_error(404, "File not found")
+            return None
+        try:
+            if m.group(1) == "":
+                suffix_len = int(m.group(2))
+                if suffix_len <= 0 or size == 0:
+                    self.send_error(416, "Range Not Satisfiable")
+                    return None
+                start, end = max(0, size - suffix_len), size - 1
+            else:
+                start = int(m.group(1))
+                end = int(m.group(2)) if m.group(2) else size - 1
+        except ValueError:
             self.send_error(416, "Range Not Satisfiable")
             return None
-        f = open(path, "rb")
-        f.seek(start)
-        self.send_response(206)
-        self.send_header("Content-Type", self.guess_type(path))
-        self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-        self.send_header("Content-Length", str(end - start + 1))
-        self.end_headers()
-        self._range_left = end - start + 1
-        return f
+        end = min(end, size - 1)
+        if size == 0 or start < 0 or start > end:
+            self.send_error(416, "Range Not Satisfiable")
+            return None
+        try:
+            f = open(path, "rb")
+        except OSError:
+            self.send_error(404, "File not found")
+            return None
+        try:
+            f.seek(start)
+            self.send_response(206)
+            self.send_header("Content-Type", self.guess_type(path))
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.send_header("Content-Length", str(end - start + 1))
+            self.end_headers()
+            self._range_left = end - start + 1
+            return f
+        except Exception:
+            f.close()
+            raise
 
     def copyfile(self, source, outputfile) -> None:
         left = getattr(self, "_range_left", None)

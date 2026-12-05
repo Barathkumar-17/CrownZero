@@ -12,9 +12,9 @@ import numpy as np
 
 HERE = Path(__file__).parent
 ARENA = json.loads((HERE / "calibration.json").read_text())["arena"]
-_z = np.load(HERE / "badges.npz")
-BADGE = {s: (_z[s + "_rgb"], np.repeat(_z[s + "_mask"][..., None], 3, 2)) for s in ("ally", "enemy")}
-H, W = _z["ally_mask"].shape
+with np.load(HERE / "badges.npz") as _z:
+    BADGE = {s: (_z[s + "_rgb"], np.repeat(_z[s + "_mask"][..., None], 3, 2)) for s in ("ally", "enemy")}
+    H, W = _z["ally_mask"].shape
 TOP, BOTTOM = 190, 1210      # rows searched: the arena, above the hand
 MAX_ERR = {"enemy": 1500, "ally": 3900}  # mean squared colour error on the badge frame
 FEET = 60                    # ponytail: badge-to-feet distance in px, one value for all; make it per type once types are read

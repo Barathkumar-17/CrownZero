@@ -393,7 +393,7 @@ def run_data_augment(
         "--weights-out",
         str(weights_json),
     ]
-    proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, check=False)
+    proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, check=False, timeout=600)
     if proc.returncode != 0:
         raise RuntimeError(
             f"data.augment failed (rc={proc.returncode}):\n{proc.stdout}\n{proc.stderr}"
@@ -439,7 +439,8 @@ def run_bc_warmstart(
     if budget.mode == "fast":
         cmd.extend(["--device", "cpu"])
 
-    proc = subprocess.run(cmd, cwd=repo_root, check=False)
+    bc_timeout = 600 if budget.mode == "fast" else 7200
+    proc = subprocess.run(cmd, cwd=repo_root, check=False, timeout=bc_timeout)
     if proc.returncode != 0:
         raise RuntimeError(f"ml/train_bc.py failed with exit code {proc.returncode}")
 
@@ -504,7 +505,8 @@ def run_ablation_ppo(
     if budget.mode == "fast":
         cmd.extend(["--device", "cpu"])
 
-    proc = subprocess.run(cmd, cwd=repo_root, check=False)
+    ppo_timeout = 900 if budget.mode == "fast" else 43200
+    proc = subprocess.run(cmd, cwd=repo_root, check=False, timeout=ppo_timeout)
     if proc.returncode != 0:
         raise RuntimeError(
             f"ml/train_ppo_league.py failed for {spec.run_name} (rc={proc.returncode})"
@@ -845,7 +847,7 @@ def main(argv: list[str] | None = None) -> int:
     ]
     if args.force_freeze:
         freeze_cmd.append("--force")
-    freeze_proc = subprocess.run(freeze_cmd, cwd=repo, check=False)
+    freeze_proc = subprocess.run(freeze_cmd, cwd=repo, check=False, timeout=300)
     if freeze_proc.returncode != 0:
         print("ERROR: scripts/freeze_release.py failed", file=sys.stderr)
         return freeze_proc.returncode
@@ -868,7 +870,8 @@ def main(argv: list[str] | None = None) -> int:
         ]
         if args.report_out:
             verify_cmd.extend(["--report", str(args.report_out)])
-        verify_proc = subprocess.run(verify_cmd, cwd=repo, check=False)
+        verify_timeout = max(600, int(args.smoke_seconds) + 600)
+        verify_proc = subprocess.run(verify_cmd, cwd=repo, check=False, timeout=verify_timeout)
         elapsed = time.perf_counter() - t0
         print(f"[ablations] complete in {elapsed:.1f}s (verify exit={verify_proc.returncode})", flush=True)
         return verify_proc.returncode

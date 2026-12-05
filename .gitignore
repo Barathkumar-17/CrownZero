@@ -28,3 +28,5 @@ data/dataset_store/yt_frames/*
 runs/
 wandb/
 sim/_fast_c_sim.*
+sim/_rust_vec_env.*
+.venv-cuda/

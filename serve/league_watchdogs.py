@@ -263,7 +263,10 @@ class Supervisor:
                     os.killpg(proc.pid, signal.SIGKILL)
             except OSError:
                 pass
-            proc.wait()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
 
 
 def main(argv: list[str] | None = None) -> None:

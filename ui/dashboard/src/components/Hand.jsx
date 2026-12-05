@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { DECK } from '../feed.js'
 import { asset, clamp } from '../util.js'
 
@@ -27,7 +28,7 @@ export function Elixir({ value }) {
 }
 
 // hand ids come from global_vector[4..7]; -1 = empty slot. action_card_slot 0 = wait.
-export default function Hand({ vision, policy }) {
+export default memo(function Hand({ vision, policy }) {
   const g = vision?.global_vector
   const elixir = g ? g[0] * 10 : null
   const hand = g ? [4, 5, 6, 7].map((i) => DECK[g[i]] || null) : [null, null, null, null]
@@ -48,4 +49,4 @@ export default function Hand({ vision, policy }) {
       <Elixir value={elixir} />
     </div>
   )
-}
+})

@@ -108,7 +108,7 @@ def apply_legal_masks(
     z_logits = zone_logits.unsqueeze(0) if squeeze_zone else zone_logits
     bsz = c_logits.shape[0]
     device = c_logits.device
-    mask_fill = torch.tensor(NEG_INF_MASK, dtype=c_logits.dtype, device=device)
+    c_mask_fill = max(NEG_INF_MASK, float(torch.finfo(c_logits.dtype).min))
 
     if legal_card_mask is not None:
         cm = torch.as_tensor(legal_card_mask, device=device)
@@ -117,7 +117,7 @@ def apply_legal_masks(
         cm_bool = cm.to(torch.bool).clone()
         # Slot 0 (wait_noop) is always legal per state_schema.json.
         cm_bool[:, 0] = True
-        c_logits = torch.where(cm_bool, c_logits, mask_fill)
+        c_logits = c_logits.masked_fill(~cm_bool, c_mask_fill)
 
     if legal_tile_mask is not None:
         tm = torch.as_tensor(legal_tile_mask, device=device)
@@ -131,7 +131,7 @@ def apply_legal_masks(
 
         if is_spell_mask is not None:
             if isinstance(is_spell_mask, bool):
-                spell_bool = torch.full((bsz, 1), is_spell_mask, dtype=torch.bool, device=device)
+                effective_tile = torch.ones_like(tm_bool) if is_spell_mask else tm_bool
             else:
                 sm = torch.as_tensor(is_spell_mask, device=device, dtype=torch.bool)
                 if sm.ndim == 0:
@@ -140,15 +140,15 @@ def apply_legal_masks(
                     spell_bool = sm.unsqueeze(1)
                 else:
                     spell_bool = sm
-            effective_tile = torch.where(spell_bool, torch.ones_like(tm_bool), tm_bool)
+                effective_tile = tm_bool | spell_bool
         else:
             effective_tile = tm_bool
 
         # Guard against all-zero tile mask so softmax never produces NaN.
         any_valid = effective_tile.any(dim=1, keepdim=True)
-        effective_tile = torch.where(any_valid, effective_tile, torch.ones_like(effective_tile))
-        z_mask_fill = torch.tensor(NEG_INF_MASK, dtype=z_logits.dtype, device=device)
-        z_logits = torch.where(effective_tile, z_logits, z_mask_fill)
+        effective_tile = effective_tile | ~any_valid
+        z_mask_fill = max(NEG_INF_MASK, float(torch.finfo(z_logits.dtype).min))
+        z_logits = z_logits.masked_fill(~effective_tile, z_mask_fill)
 
     if squeeze_card:
         c_logits = c_logits.squeeze(0)
@@ -408,6 +408,16 @@ class ClashRoyaleNet(nn.Module):
         # Shared card and slot embeddings (read from global_vector slots 4..7 and 12).
         self.card_embedding = nn.Embedding(CARD_VOCAB_SIZE, card_emb_dim)
         self.slot_embedding = nn.Embedding(NUM_CARD_CHOICES, card_emb_dim)
+        self.register_buffer(
+            "_wait_token",
+            torch.full((1, 1), WAIT_CARD_TOKEN, dtype=torch.long),
+            persistent=False,
+        )
+        self.register_buffer(
+            "_slot_indices",
+            torch.arange(NUM_CARD_CHOICES, dtype=torch.long),
+            persistent=False,
+        )
 
         global_in_dim = GLOBAL_DIM + 5 * card_emb_dim
         self.global_mlp = nn.Sequential(
@@ -659,7 +669,6 @@ class ClashRoyaleNet(nn.Module):
     def _encode_cards(self, global_vector: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Embed hand cards, next card, and action-slot conditioning tokens."""
         bsz = global_vector.shape[0]
-        device = global_vector.device
 
         raw_hand = torch.round(global_vector[:, 4:8]).to(torch.long)
         valid_hand = (raw_hand >= 0) & (raw_hand < NUM_DECK_CARDS)
@@ -672,9 +681,8 @@ class ClashRoyaleNet(nn.Module):
         hand_embs = self.card_embedding(hand_tokens)  # [B, 4, D]
         next_emb = self.card_embedding(next_token)  # [B, D]
 
-        wait_idx = torch.full((bsz, 1), WAIT_CARD_TOKEN, dtype=torch.long, device=device)
-        wait_emb = self.card_embedding(wait_idx)  # [B, 1, D]
-        slot_pos = self.slot_embedding(torch.arange(NUM_CARD_CHOICES, device=device)).unsqueeze(0)  # [1, 5, D]
+        wait_emb = self.card_embedding(self._wait_token).expand(bsz, -1, -1)  # [B, 1, D]
+        slot_pos = self.slot_embedding(self._slot_indices).unsqueeze(0)  # [1, 5, D]
         slot_embs = torch.cat([wait_emb, hand_embs], dim=1) + slot_pos  # [B, 5, D]
         return hand_embs, next_emb, slot_embs
 

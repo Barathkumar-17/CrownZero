@@ -28,7 +28,7 @@ pip install -r requirements.txt
 python scripts/run_demo.py
 ```
 
-Open http://127.0.0.1:8080 (the script opens it for you). Ctrl+C stops everything. The demo plays `stable_release/v4-frozen/model.pt`. That is untrained frontier-model initial weights (runs/v2_frontier_init.pt), 1,742,593 params, origin not yet confirmed, not a trained policy, so expect weak play. `python scripts/run_demo.py --check` only checks that the files are in place.
+Open http://127.0.0.1:8080 (the script opens it for you). Press Ctrl+C to stop everything. The demo loads `stable_release/v4-frozen/model.pt`, which holds untrained initial weights from `runs/v2_frontier_init.pt` (1,742,593 parameters, origin unconfirmed). Because it is not a trained policy, play is weak. Run `python scripts/run_demo.py --check` to verify that the required files exist.
 
 On macOS the pinned `torch==...+cpu` build is not published. If `pip install` fails there, install `torch` from PyPI first, then the other lines of `requirements.txt`.
 
@@ -58,11 +58,11 @@ The same loop runs on the phone or on the simulator. One flag switches between t
 
 ### Contract
 
-Every message between processes follows `contracts/state_schema.json` (v1.1.0) and is checked by `contracts/validators.py`. A malformed message raises an error; it is never silently fixed.
+Every message between processes follows `contracts/state_schema.json` (v1.1.0). `contracts/validators.py` checks each message and raises an error on any malformed payload instead of fixing it.
 
-- **State:** `spatial_grid [14,16,12]`, the last 4 frames stacked to 56 channels for the model, plus `global_vector [20]`.
-- **Action:** `action_card_slot` 0 to 4 (0 = wait) and `action_zone_xy = [row 0-7, col 0-11]`, with row 0 at the enemy end. Troops may go only on our half of the arena, rows 4 to 7. Spells may go anywhere.
-- **Deck:** Knight, Archers, Giant, Musketeer, Valkyrie, Minions, Fireball, Arrows.
+- **State.** `spatial_grid [14,16,12]` stacks the last 4 frames into 56 channels for the model, paired with `global_vector [20]`.
+- **Action.** `action_card_slot` ranges from 0 to 4 (0 means wait), and `action_zone_xy` holds `[row 0-7, col 0-11]` with row 0 at the enemy end. Troops deploy only on our half of the arena, rows 4 to 7. Spells deploy anywhere.
+- **Deck.** Knight, Archers, Giant, Musketeer, Valkyrie, Minions, Fireball, Arrows.
 
 ## Architecture (`ClashRoyaleNet` v2)
 
@@ -156,7 +156,7 @@ flowchart LR
     S5 --> S6["6. Automated Audit<br/>audit/verify_submission.py<br/>AST scan, p95, 60s blank train"]
 ```
 
-Inside Stage 3 (`ml/train_ppo_league.py`), the policy progresses through three opponent stages and a Dactyl domain randomization ramp while optimizing the 2026 frontier RL objective:
+Stage 3 in `ml/train_ppo_league.py` trains the policy across three opponent stages and a Dactyl domain randomization ramp:
 
 ```mermaid
 flowchart TD
@@ -211,19 +211,19 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 | State to action, full processes | p95 4.0 ms (max 38 ms) |
 | Policy server killed | Actions back in 1.0 to 1.5 s |
 | USB cable pulled mid-match | Back 1.0 s after it is plugged in again |
-| Phone ↔ simulator switch | Median 1.43 s to the phone, 0.56 s to the simulator |
+| Phone to simulator switch | Median 1.43 s to the phone, 0.56 s to the simulator |
 | 10 back-to-back matches (stress test, recorded frames) | No crash; memory, open files and threads stayed flat |
 | Test suite | 278 passed; 3 more run only with our phone recordings |
 
 ### Status
 
-- **Done:** the full loop (phone capture, state extraction, policy server, tap executor, dashboard, watchdogs), the simulator environment, the scripted opponents, the data labelling and the model.
-- **In progress:** training the policy, and reading troop types from the phone. The live state does not yet carry troop positions, so the troop channels of the grid are empty on the phone. The simulator fills them.
-- The dashboard's *Proof of Learning* panel shows real logged curves from the league stack's fast run below. Those curves come from an earlier quick test of the pipeline on the old simulator, not a trained model: each ablation logged 256 steps over 1 to 5 evaluation episodes.
+- **Done.** The full loop (phone capture, state extraction, policy server, tap executor, dashboard, watchdogs), the simulator environment, the scripted opponents, the data labelling, and the model are complete.
+- **In progress.** Policy training and phone troop-type recognition are still underway. The live state does not yet carry troop positions, so the troop channels of the grid stay empty on the phone while the simulator fills them.
+- The dashboard Proof of learning panel shows real logged curves from the league stack fast run below. Those curves come from an earlier quick test of the pipeline on the old simulator, not a trained model: each ablation logged 256 steps over 1 to 5 evaluation episodes.
 
 ## League training pipeline (Slices 0 to 6)
 
-A second, self-contained training stack trains `ClashRoyaleNet` v2 (CoordConv, 2-stage IMPALA stem, KataGo global-pool/SE residual blocks, weight-shared looped core, SimBa fusion, FiLM + cross-attention pointer zone head, and dual-gamma HL-Gauss critics, `1,742,593` parameters under the `10,000,000` cap, CPU p95 budget under 15 ms) with behavioural cloning, curriculum PPO, and multi-agent league self-play. Both the training stack and the live loop share `contracts/state_schema.json` version `1.1.0` and `contracts/validators.py`, and `serve/policy_server.py` loads frozen `ClashRoyaleNet` checkpoints directly.
+A second training stack trains `ClashRoyaleNet` v2 with behavioural cloning, curriculum PPO, and multi-agent league self-play. The model uses CoordConv, a 2-stage IMPALA stem, KataGo global-pool and SE residual blocks, a weight-shared looped core, SimBa fusion, a FiLM and cross-attention pointer zone head, and dual-gamma HL-Gauss critics (`1,742,593` parameters under the `10,000,000` cap, CPU p95 budget under 15 ms). Both the training stack and the live loop share `contracts/state_schema.json` version `1.1.0` and `contracts/validators.py`, and `serve/policy_server.py` loads frozen `ClashRoyaleNet` checkpoints directly.
 
 The behavioural-cloning warm start of this stack learns from scripted teacher bots in the simulator (`generate_teacher_dataset` in `scripts/run_all_ablations.py`), not from recorded human matches. Recorded Training Camp matches feed the original stack's labelling (`data/state_action_inferrer.py`).
 
@@ -311,7 +311,7 @@ Record a match for training (states, frames and finger taps):
 
 ## Which files are live
 
-The repository holds two stacks that share `vision/`, `contracts/` and `data/`. The submission model is **ClashRoyaleNet**, built and served by the league stack. The shipped checkpoint is untrained.
+The repository holds two stacks that share `vision/`, `contracts/`, and `data/`. The submission model is `ClashRoyaleNet`, built and served by the league stack. The shipped checkpoint is untrained.
 
 | | League stack (submission) | Original stack (earlier, kept for the phone loop) |
 |---|---|---|
@@ -319,7 +319,7 @@ The repository holds two stacks that share `vision/`, `contracts/` and `data/`. 
 | Training | `ml/train_bc_league.py`, `ml/train_ppo_league.py`, `ml/finetune_live.py` | `ml/train_bc.py`, `ml/train_ppo.py` |
 | Simulator | `sim/league_env.py`, `sim/league_opponents.py`, `sim/league_domain_rand.py` | `sim/env_wrapper.py` (RoyaleSim), `sim/scripted_opponents.py` |
 | Serving | `serve/league_orchestrator.py`, `serve/league_policy_server.py`, `serve/league_watchdogs.py` | `serve/orchestrator.py`, `serve/policy_server.py`, `serve/watchdogs.py` |
-| Checkpoints | `stable_release/v4-frozen/` (untrained frontier-model initial weights (runs/v2_frontier_init.pt), 1,742,593 params, origin not yet confirmed, not trained) | `checkpoints/` |
+| Checkpoints | `stable_release/v4-frozen/` (untrained initial weights from `runs/v2_frontier_init.pt`, 1,742,593 parameters, origin unconfirmed) | `checkpoints/` |
 | Dashboard feed | Yes, `serve/league_orchestrator.py` and `serve/mock_publisher.py` | No |
 | One command | `python scripts/run_demo.py` | The commands in [Quick start](#quick-start) |
 
@@ -356,10 +356,10 @@ CI (`.github/workflows/tests.yml`) runs pytest on Linux and Windows. Run `ruff c
 
 ## Rules we hold ourselves to
 
-- Weights are initialised randomly inside the hackathon. No pretrained gameplay policy is ever loaded.
-- No LLM or hosted AI endpoint is called. `tests/test_no_forbidden.py` and `audit/verify_submission.py` check the code for this.
-- No gameplay rules in the agent. The only hand-written logic is the legality mask in `ml/masks.py`.
-- On the phone the agent plays only Training Camp. It never enters ranked, never spends gems or gold and never changes the deck.
+- Training initializes weights randomly inside the hackathon and never loads a pretrained gameplay policy.
+- The codebase never calls an LLM or hosted AI endpoint. `tests/test_no_forbidden.py` and `audit/verify_submission.py` enforce this rule.
+- The agent contains no hand-coded gameplay rules. The only hand-written logic is the legality mask in `ml/masks.py`.
+- On the phone, the agent plays only Training Camp. It never enters ranked matches, spends gems or gold, or changes the deck.
 
 ## Team Olympus
 

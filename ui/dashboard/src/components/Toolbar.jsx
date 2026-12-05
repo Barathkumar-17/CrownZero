@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 const SOURCES = [['usb_phone', 'Live USB Phone'], ['local_sim', 'Local Simulator']]
 
@@ -21,10 +21,15 @@ function Segmented({ value, onChange }) {
   )
 }
 
-export function Topbar({ title, lastAt, status }) {
-  const [now, setNow] = useState(performance.now())
-  useEffect(() => { const t = setInterval(() => setNow(performance.now()), 500); return () => clearInterval(t) }, [])
-  const age = lastAt ? (now - lastAt) / 1000 : null
+export const Topbar = memo(function Topbar({ title, lastAt, status }) {
+  const [now, setNow] = useState(() => performance.now())
+  useEffect(() => {
+    if (!lastAt) return undefined
+    setNow(performance.now())
+    const t = setInterval(() => setNow(performance.now()), 500)
+    return () => clearInterval(t)
+  }, [lastAt])
+  const age = lastAt ? Math.max(0, (now - lastAt) / 1000) : null
   return (
     <header className="topbar">
       <span className="topbar__t">{title}</span>
@@ -33,13 +38,13 @@ export function Topbar({ title, lastAt, status }) {
       </span>
     </header>
   )
-}
+})
 
-export function Heading({ title, sub, source, onSource }) {
+export const Heading = memo(function Heading({ title, sub, source, onSource }) {
   return (
     <div className="heading">
       <div><h1>{title}</h1>{sub && <p>{sub}</p>}</div>
       {onSource && <Segmented value={source} onChange={onSource} />}
     </div>
   )
-}
+})

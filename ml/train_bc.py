@@ -343,8 +343,8 @@ class TrajectoryBCDataset(Dataset):
         self.global_vec = np.concatenate(global_parts, axis=0)
         self.card_target = np.concatenate(card_parts, axis=0)
         self.zone_target = np.concatenate(zone_parts, axis=0)
-        self.legal_card_mask = np.concatenate(card_mask_parts, axis=0)
-        self.legal_tile_mask = np.concatenate(tile_mask_parts, axis=0)
+        self.legal_card_mask = np.concatenate(card_mask_parts, axis=0).astype(np.bool_, copy=False)
+        self.legal_tile_mask = np.concatenate(tile_mask_parts, axis=0).astype(np.bool_, copy=False)
         self.win_target = np.concatenate(win_parts, axis=0)
         self.win_valid = np.concatenate(win_valid_parts, axis=0)
         self.elixir_target = np.concatenate(elixir_parts, axis=0)
@@ -363,8 +363,8 @@ class TrajectoryBCDataset(Dataset):
             "global_vec": torch.from_numpy(self.global_vec[idx]),
             "card_target": torch.tensor(self.card_target[idx], dtype=torch.long),
             "zone_target": torch.tensor(self.zone_target[idx], dtype=torch.long),
-            "legal_card_mask": torch.from_numpy(self.legal_card_mask[idx].astype(np.bool_)),
-            "legal_tile_mask": torch.from_numpy(self.legal_tile_mask[idx].astype(np.bool_)),
+            "legal_card_mask": torch.from_numpy(self.legal_card_mask[idx]),
+            "legal_tile_mask": torch.from_numpy(self.legal_tile_mask[idx]),
             "win_target": torch.tensor(self.win_target[idx], dtype=torch.float32),
             "win_valid": torch.tensor(self.win_valid[idx], dtype=torch.float32),
             "elixir_target": torch.tensor(self.elixir_target[idx], dtype=torch.float32),
@@ -372,19 +372,30 @@ class TrajectoryBCDataset(Dataset):
         }
 
 
+_SPELL_LUT_SIZE = 256
+_SPELL_LUT_CPU: torch.Tensor | None = None
+_SPELL_LUT_BY_DEVICE: dict[str, torch.Tensor] = {}
+
+
 def _batch_spell_mask(global_vec: torch.Tensor, card_target: torch.Tensor) -> torch.Tensor:
     """Compute [B] bool mask indicating whether each target card slot is a spell."""
-    bsz = global_vec.shape[0]
-    flags = [False] * bsz
-    hand_ids = torch.round(global_vec[:, 4:8]).to(torch.long).cpu().tolist()
-    slots = card_target.cpu().tolist()
-    for i in range(bsz):
-        s = int(slots[i])
-        if 1 <= s <= 4:
-            cid = int(hand_ids[i][s - 1])
-            if cid >= 0:
-                flags[i] = is_card_spell(cid)
-    return torch.tensor(flags, dtype=torch.bool, device=global_vec.device)
+    global _SPELL_LUT_CPU
+    key = str(global_vec.device)
+    lut = _SPELL_LUT_BY_DEVICE.get(key)
+    if lut is None:
+        if _SPELL_LUT_CPU is None:
+            _SPELL_LUT_CPU = torch.tensor(
+                [bool(is_card_spell(cid)) for cid in range(_SPELL_LUT_SIZE)],
+                dtype=torch.bool,
+            )
+        lut = _SPELL_LUT_CPU.to(global_vec.device)
+        _SPELL_LUT_BY_DEVICE[key] = lut
+    hand_ids = torch.round(global_vec[:, 4:8]).to(torch.long)
+    slots = card_target.to(device=global_vec.device, dtype=torch.long).reshape(-1)
+    is_hand = (slots >= 1) & (slots <= 4)
+    card_id = hand_ids.gather(1, (slots - 1).clamp(0, 3).unsqueeze(1)).squeeze(1)
+    valid = is_hand & (card_id >= 0) & (card_id < _SPELL_LUT_SIZE)
+    return lut[card_id.clamp(0, _SPELL_LUT_SIZE - 1)] & valid
 
 
 def compute_bc_loss(
@@ -518,7 +529,11 @@ def train_bc(
                 config=config,
                 reinit=True,
             )
-        except Exception:
+        except Exception as exc:
+            print(
+                f"[bc] wandb init failed ({type(exc).__name__}: {exc}); continuing without wandb",
+                file=sys.stderr,
+            )
             wb_run = None
 
     csv_path = out_path / "bc_metrics.csv"

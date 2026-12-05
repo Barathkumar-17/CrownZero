@@ -81,6 +81,13 @@ def run_substeps_fast(units: list[Any], players: tuple[Any, Any]) -> bool:
     n = len(units)
     # Tower arrays (6 fixed slots: side 0 left/right/king, side 1 left/right/king).
     towers = players[0].towers + players[1].towers
+    if n == 0:
+        # Decay tower cooldowns only; skip array allocations on empty-board ticks.
+        for t in towers:
+            if t.attack_cd > 0.0:
+                t.attack_cd = max(t.attack_cd - 0.5, -0.125)
+        return True
+
     t_y = np.array([t.y for t in towers], dtype=np.float64)
     t_x = np.array([t.x for t in towers], dtype=np.float64)
     t_hp = np.array([t.hp for t in towers], dtype=np.float64)
@@ -90,13 +97,6 @@ def run_substeps_fast(units: list[Any], players: tuple[Any, Any]) -> bool:
     t_rad = np.array([t.radius for t in towers], dtype=np.float64)
     t_act = np.array([1 if t.active else 0 for t in towers], dtype=np.int32)
     t_cd = np.array([t.attack_cd for t in towers], dtype=np.float64)
-
-    if n == 0:
-        # Decay tower cooldowns only.
-        for t in towers:
-            if t.attack_cd > 0.0:
-                t.attack_cd = max(t.attack_cd - 0.5, -0.125)
-        return True
 
     u_uid = np.array([u.uid for u in units], dtype=np.int32)
     u_side = np.array([u.side for u in units], dtype=np.int32)

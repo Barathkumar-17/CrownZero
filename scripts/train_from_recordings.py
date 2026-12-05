@@ -42,10 +42,10 @@ def _resolve(path_str: str | Path) -> Path:
     return (REPO_ROOT / p).resolve()
 
 
-def _run_step(label: str, cmd: list[str]) -> None:
+def _run_step(label: str, cmd: list[str], timeout: int = 3600) -> None:
     print(f"\n[pipeline] === {label} ===", flush=True)
     print(f"[pipeline] cmd: {' '.join(cmd)}", flush=True)
-    proc = subprocess.run(cmd, cwd=str(REPO_ROOT), check=False)
+    proc = subprocess.run(cmd, cwd=str(REPO_ROOT), check=False, timeout=timeout)
     if proc.returncode != 0:
         raise RuntimeError(f"Step '{label}' failed with exit code {proc.returncode}")
 
@@ -154,7 +154,7 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
     if args.seed is not None:
         ppo_cmd += ["--seed", str(args.seed)]
 
-    _run_step("Step 3/6: PPO + League training", ppo_cmd)
+    _run_step("Step 3/6: PPO + League training", ppo_cmd, timeout=900 if args.fast else 43200)
 
     ppo_ckpt = ppo_out / "best.pt"
     if not ppo_ckpt.is_file():

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { classify, parsePolicyMessage } from './parse.js'
 
 export { classify, parsePolicyMessage }
@@ -40,7 +40,7 @@ export function decodeBoard(vision) {
   const out = { units: [], towers: null }
   if (!vision?.spatial_grid_b64) return out
   let g
-  try { g = b64ToFloat32(vision.spatial_grid_b64) } catch { return out }
+  try { g = b64ToFloat32(vision.spatial_grid_b64) } catch (err) { console.warn('Failed to decode spatial_grid_b64:', err); return out }
   if (g.length !== SPATIAL.c * SPATIAL.h * SPATIAL.w) return out
   const at = (ch, r, c) => g[(ch * SPATIAL.h + r) * SPATIAL.w + c]
   for (let ch = 0; ch < 12; ch++) {
@@ -138,12 +138,12 @@ export function useFeed() {
       const open = () => {
         if (!alive) return
         let ws
-        try { ws = new WebSocket(url) } catch { const t = setTimeout(open, 1500); timers.add(t); return }
+        try { ws = new WebSocket(url) } catch (err) { console.warn('WebSocket creation failed:', url, err); const t = setTimeout(open, 1500); timers.add(t); return }
         socks.current[i] = ws
         ws.onopen = () => { attempt = 0; ws.__open = true; openCount.n += 1; setStatus((s) => (s === 'live' ? s : 'stale')) }
         ws.onmessage = (ev) => {
           let msg
-          try { msg = JSON.parse(ev.data) } catch { return }
+          try { msg = JSON.parse(ev.data) } catch (err) { console.warn('Malformed WebSocket message:', err); return }
           const parts = classify(msg)
           if (parts.state || parts.action) onData(parts)
         }
@@ -155,7 +155,7 @@ export function useFeed() {
           const t = setTimeout(open, Math.min(4000, 400 * attempt))
           timers.add(t)
         }
-        ws.onerror = () => { try { ws.close() } catch { /* ignore */ } }
+        ws.onerror = () => { try { ws.close() } catch (err) { console.debug('WebSocket close on error:', err) } }
       }
       open()
     }
@@ -164,23 +164,25 @@ export function useFeed() {
     const watch = setInterval(() => {
       const now = performance.now()
       if (last.current && now - last.current > 2500) setStatus((s) => (s === 'live' ? 'stale' : s))
-      const n = stamps.current.filter((t) => now - t < 4000).length
-      setHz(n / 4)
+      const nextHz = stamps.current.filter((t) => now - t < 4000).length / 4
+      setHz((prev) => (prev === nextHz ? prev : nextHz))
     }, 500)
     return () => {
       alive = false
       timers.forEach(clearTimeout)
       clearInterval(watch)
-      socks.current.forEach((s) => { try { s?.close() } catch { /* ignore */ } })
+      socks.current.forEach((s) => { try { s?.close() } catch (err) { console.debug('WebSocket close on cleanup:', err) } })
     }
   }, [])
 
   // fire-and-forget: tells the orchestrator which source to read ({"source": ...} on the state socket). Never awaited.
-  const requestSource = (source) => {
+  const requestSource = useCallback((source) => {
     try {
       const ws = socks.current[0]
       if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'set_source', source }))
-    } catch { /* ignore */ }
-  }
+    } catch (err) {
+      console.warn('Failed to send source switch message:', err)
+    }
+  }, [])
   return { frame, status, lat, hist, hz, frames, requestSource }
 }

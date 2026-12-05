@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { memo, useMemo, useRef, useState } from 'react'
 
 /* Time-series chart for the 2 Hz decision stream.
    X axis is real time: a fixed window of WINDOW decisions (WINDOW × 0.5 s), newest on the
@@ -14,14 +14,17 @@ export function niceMax(v, step = 0.5) { return Math.max(step, Math.ceil((v * 1.
 // smooth = passes of a 3-point moving average applied to the drawn line only (hover still reads raw values).
 const smoothen = (d, n) => { let a = d; for (let p = 0; p < n; p++) a = a.map((v, i) => (a[Math.max(0, i - 1)] + v + a[Math.min(a.length - 1, i + 1)]) / 3); return a }
 
-export default function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.toFixed(1), h = 120, legend, xlabels = true, smooth = 0, label = 'Time series chart' }) {
-  if (smooth) series = series.map((s) => ({ ...s, raw: s.data, data: smoothen(s.data, smooth) }))
+export default memo(function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.toFixed(1), h = 120, legend, xlabels = true, smooth = 0, label = 'Time series chart' }) {
+  const plotted = useMemo(
+    () => (smooth ? series.map((s) => ({ ...s, raw: s.data, data: smoothen(s.data, smooth) })) : series),
+    [series, smooth],
+  )
   const ref = useRef(null)
   const [hover, setHover] = useState(null)
   const span = hi - lo || 1
   const Xf = (i, n) => (WINDOW - n + i) / (WINDOW - 1)
   const Yf = (v) => 1 - (Math.min(hi, Math.max(lo, v)) - lo) / span
-  const main = series[series.length - 1]
+  const main = plotted[plotted.length - 1]
   const yt = ticks || [hi, lo]
   const lastVal = main.data.length ? main.data[main.data.length - 1] : null
   const desc = label ? `${label}. ${lastVal == null ? 'No data yet.' : `Latest ${fmt(lastVal)}.`} Last 30 seconds.` : undefined
@@ -40,8 +43,8 @@ export default function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.to
     else if (e.key === 'Escape') { setHover(null) }
   }
   const val = (s, idx, key = 'data') => { const k = idx - (WINDOW - s.data.length); return k >= 0 ? (s[key] || s.data)[k] : null }
-  const hv = hover == null ? null : series.map((s) => val(s, hover))       // dot sits on the drawn line
-  const hraw = hover == null ? null : series.map((s) => val(s, hover, 'raw')) // tooltip shows the real value
+  const hv = hover == null ? null : plotted.map((s) => val(s, hover))       // dot sits on the drawn line
+  const hraw = hover == null ? null : plotted.map((s) => val(s, hover, 'raw')) // tooltip shows the real value
   const live = hv && hv.some((v) => v != null)
   const secAgo = hover == null ? 0 : (WINDOW - 1 - hover) * TICK_S
   const hx = hover == null ? 0 : (hover / (WINDOW - 1)) * 100
@@ -55,7 +58,7 @@ export default function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.to
           {yt.map((t, i) => <div key={i} className="chart__grid" aria-hidden="true" style={{ top: `${Yf(t) * 100}%` }} />)}
           <div className="chart__area" aria-hidden="true" style={{ clipPath: clip }} />
           <svg viewBox="0 0 300 100" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-            {series.map((s, i) => s.data.length > 1 && <polyline key={i} points={poly(s.data)} className={`ln ln--${s.tone || 'main'}`} vectorEffect="non-scaling-stroke" />)}
+            {plotted.map((s, i) => s.data.length > 1 && <polyline key={i} points={poly(s.data)} className={`ln ln--${s.tone || 'main'}`} vectorEffect="non-scaling-stroke" />)}
           </svg>
           {live && (
             <>
@@ -73,4 +76,4 @@ export default function Chart({ series, lo = 0, hi = 1, ticks, fmt = (v) => v.to
       </div>
     </div>
   )
-}
+})

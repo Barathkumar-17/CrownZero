@@ -12,6 +12,9 @@ MAX_ERRORS = 5  # this many crashes in a row with no picture in between: get() r
 
 class PhoneCapture:
     def __init__(self, serial=None):
+        from vision.adb_executor import validate_serial
+
+        serial = validate_serial(serial)
         self.adb = ["adb"] + (["-s", serial] if serial else [])
         self._cond = threading.Condition()
         self._frame, self._ts, self._given = None, 0, 0
@@ -44,11 +47,14 @@ class PhoneCapture:
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             self._procs = [rec]  # registered at once: if the ffmpeg start below fails, _kill() still reaches rec
             # small probesize matters: the default buffers megabytes before emitting frame 1
-            dec = subprocess.Popen(["ffmpeg", "-loglevel", "quiet", "-probesize", "32", "-analyzeduration", "0",
-                                    "-fflags", "nobuffer", "-flags", "low_delay", "-f", "h264", "-i", "-",
-                                    "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-                                   stdin=rec.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            rec.stdout.close()
+            try:
+                dec = subprocess.Popen(["ffmpeg", "-loglevel", "quiet", "-probesize", "32", "-analyzeduration", "0",
+                                        "-fflags", "nobuffer", "-flags", "low_delay", "-f", "h264", "-i", "-",
+                                        "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                                       stdin=rec.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            finally:
+                if rec.stdout is not None:
+                    rec.stdout.close()
             self._procs, self._heard = [rec, dec], time.monotonic()
             while not self._stop:
                 buf = dec.stdout.read(n)
@@ -66,9 +72,22 @@ class PhoneCapture:
             time.sleep(0.2)
 
     def _kill(self):  # only processes we started; the phone side exits when its pipe closes
-        for p in self._procs:
-            p.kill()  # not terminate(): ffmpeg ignores SIGTERM while blocked on a full pipe
-            p.wait()
+        procs, self._procs = list(self._procs), []
+        for p in procs:
+            try:
+                p.kill()  # not terminate(): ffmpeg ignores SIGTERM while blocked on a full pipe
+            except OSError:
+                pass
+            try:
+                p.wait(timeout=5)
+            except (subprocess.TimeoutExpired, OSError):
+                pass
+            for stream in (p.stdin, p.stdout, p.stderr):
+                if stream is not None and not stream.closed:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
 
     def get(self, timeout=0.15):
         """-> (frame RGB uint8 [H,W,3] or None, host receive time ms, is_stale)"""

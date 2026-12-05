@@ -9,8 +9,18 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from contracts.validators import SCHEMA, validate_action_message
 
-CAL = json.loads((Path(__file__).parent / "calibration.json").read_text())
+CAL = json.loads((Path(__file__).parent / "calibration.json").read_text(encoding="utf-8"))
 SPELLS = {c["name"] for c in SCHEMA["deck_config"]["cards"] if c["is_spell"]}
+_SERIAL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$")
+
+
+def validate_serial(serial):
+    """Validate an ADB device serial or return None when unset."""
+    if serial is None:
+        return None
+    if not isinstance(serial, str) or not _SERIAL_RE.match(serial):
+        raise ValueError(f"invalid ADB device serial: {serial!r}")
+    return serial
 
 
 def from_message(msg):
@@ -20,6 +30,10 @@ def from_message(msg):
 
 
 def taps(slot, row, col, W, H):
+    if any(isinstance(v, bool) or not isinstance(v, int) for v in (slot, row, col, W, H)):
+        raise ValueError(f"action and screen size must be integers: slot={slot!r} zone=[{row!r}, {col!r}] size={W!r}x{H!r}")
+    if W <= 0 or H <= 0:
+        raise ValueError(f"screen size must be positive: {W}x{H}")
     if not (0 <= slot <= 4 and 0 <= row < 8 and 0 <= col < 12):
         raise ValueError(f"action out of range: slot {slot} zone [{row}, {col}]")
     if slot == 0:
@@ -69,7 +83,7 @@ def fresh_state():
     """Extract from a new screenshot, so this works while state_extractor.py is recording."""
     import cv2, numpy as np
     from vision.state_extractor import Extractor
-    png = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, check=True).stdout
+    png = subprocess.run(["adb", "exec-out", "screencap", "-p"], capture_output=True, check=True, timeout=10).stdout
     im = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
     if im is None:
         return None
@@ -86,9 +100,10 @@ def main():
     a = p.parse_args()
     if bool(a.message) == bool(a.action) or len(a.action) not in (0, 3):
         p.error("give either SLOT ROW COL or --message")
-    act = from_message(sys.stdin.read() if a.message == "-" else Path(a.message).read_text()) if a.message else a.action
+    act = from_message(sys.stdin.read() if a.message == "-" else Path(a.message).read_text(encoding="utf-8")) if a.message else a.action
     try:
-        pts = taps(*act, *screen_size())
+        w, h = screen_size()
+        pts = taps(*act, w, h)
     except (RuntimeError, ValueError) as e:
         sys.exit(f"ERROR {e}")
     if not pts:
@@ -104,7 +119,10 @@ def main():
         sys.exit(f"REFUSED {why}")
     t = int(time.time() * 1000)
     for x, y in pts:
-        subprocess.run(["adb", "shell", "input", "tap", str(x), str(y)], check=True)
+        ix, iy = int(x), int(y)
+        if not (0 <= ix <= w and 0 <= iy <= h):
+            sys.exit(f"ERROR tap coordinates out of bounds ({w}x{h}): ({ix}, {iy})")
+        subprocess.run(["adb", "shell", "input", "tap", str(ix), str(iy)], check=True, timeout=5)
         time.sleep(.15)  # let the card selection register before the tile tap
     print(json.dumps({"tapped_ms": t, "done_ms": int(time.time() * 1000), "card": s["cards"][act[0] - 1], "slot": act[0],
                       "zone": list(act[1:]), "pixels": pts, "elixir_before": round(float(s["glob"][0]) * 10),

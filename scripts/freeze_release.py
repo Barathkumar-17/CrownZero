@@ -52,7 +52,7 @@ def git_metadata(repo_root: Path) -> dict[str, Any]:
                 timeout=10,
                 check=False,
             )
-        except OSError:
+        except (OSError, subprocess.SubprocessError):
             return None
         if proc.returncode != 0:
             return None

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { useFeed } from './feed.js'
 import Sidebar, { useSidebar } from './components/Sidebar.jsx'
 import { Topbar, Heading } from './components/Toolbar.jsx'
@@ -7,7 +7,14 @@ import Hand from './components/Hand.jsx'
 import { WinProbCard, ElixirCard, EnemyElixirTile, LatencyTile, Top3Card, RecentCard, TowersCard, MatchCard } from './components/Monitor.jsx'
 import Proof from './components/Proof.jsx'
 
-const loadSource = () => { try { return localStorage.getItem('source') || 'usb_phone' } catch { return 'usb_phone' } }
+const loadSource = () => {
+  try {
+    return localStorage.getItem('source') || 'usb_phone'
+  } catch (err) {
+    console.debug('Could not read saved source:', err)
+    return 'usb_phone'
+  }
+}
 
 export default function App() {
   const { frame, status, lat, hist, hz, frames, requestSource } = useFeed()
@@ -15,7 +22,15 @@ export default function App() {
   const [source, setSource] = useState(loadSource)
   const [sb, setSb] = useSidebar()
   const p = frame?.policy
-  const onSource = (s) => { setSource(s); try { localStorage.setItem('source', s) } catch { /* ignore */ } requestSource(s) }
+  const onSource = useCallback((s) => {
+    setSource(s)
+    try {
+      localStorage.setItem('source', s)
+    } catch (err) {
+      console.debug('Could not save source:', err)
+    }
+    requestSource(s)
+  }, [requestSource])
   const stale = status === 'offline' || status === 'connecting'
 
   const g = frame?.vision?.global_vector

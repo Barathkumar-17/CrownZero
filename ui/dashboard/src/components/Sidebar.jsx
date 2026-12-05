@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 
 const MIN = 184, MAX = 320, RAIL = 60
 
@@ -12,13 +12,24 @@ const STATUS = { live: 'Connected', stale: 'Waiting for frames', offline: 'Recon
 const ITEMS = [['live', 'Live battle'], ['proof', 'Proof of learning']]
 
 function load() {
-  try { const j = JSON.parse(localStorage.getItem('sidebar')); if (j) return { w: Math.min(MAX, Math.max(MIN, j.w || 224)), collapsed: !!j.collapsed } } catch { /* ignore */ }
+  try {
+    const j = JSON.parse(localStorage.getItem('sidebar'))
+    if (j) return { w: Math.min(MAX, Math.max(MIN, j.w || 224)), collapsed: !!j.collapsed }
+  } catch (err) {
+    console.debug('Could not read sidebar state:', err)
+  }
   return { w: 224, collapsed: false }
 }
 
 export function useSidebar() {
   const [s, setS] = useState(load)
-  useEffect(() => { try { localStorage.setItem('sidebar', JSON.stringify(s)) } catch { /* ignore */ } }, [s])
+  useEffect(() => {
+    try {
+      localStorage.setItem('sidebar', JSON.stringify(s))
+    } catch (err) {
+      console.debug('Could not save sidebar state:', err)
+    }
+  }, [s])
   useEffect(() => {
     const k = (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); setS((v) => ({ ...v, collapsed: !v.collapsed })) } }
     addEventListener('keydown', k)
@@ -27,7 +38,7 @@ export function useSidebar() {
   return [s, setS]
 }
 
-export default function Sidebar({ state, setState, tab, onTab, status }) {
+export default memo(function Sidebar({ state, setState, tab, onTab, status }) {
   const drag = useRef(false)
   const { w, collapsed } = state
   const onMove = useCallback((e) => { if (drag.current) setState((v) => ({ ...v, w: Math.min(MAX, Math.max(MIN, e.clientX)) })) }, [setState])
@@ -69,4 +80,4 @@ export default function Sidebar({ state, setState, tab, onTab, status }) {
       {!collapsed && <div className="sb__grip" tabIndex={0} onPointerDown={start} onKeyDown={onGripKeyDown} onDoubleClick={() => setState((v) => ({ ...v, w: 224 }))} role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuenow={Math.round(w)} aria-valuemin={MIN} aria-valuemax={MAX} />}
     </aside>
   )
-}
+})

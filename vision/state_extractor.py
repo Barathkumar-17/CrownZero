@@ -79,9 +79,9 @@ EMPTY, CARD_MIN = -1, 0.5
 class Extractor:
     def __init__(self, detect_units: bool = True):
         self.detect_units = detect_units  # False: troop channels 0-11 stay empty (and flagged uncertain)
-        z = np.load(HERE / "templates.npz")
-        self.digits, self.digit_labels = z["digits"], z["digit_labels"]
-        self.cards, self.names = z["cards"], [str(n) for n in z["card_names"]]
+        with np.load(HERE / "templates.npz") as z:
+            self.digits, self.digit_labels = z["digits"], z["digit_labels"]
+            self.cards, self.names = z["cards"], [str(n) for n in z["card_names"]]
         self.hp = dict.fromkeys(TOWERS, 1.0)
         self.gone = dict.fromkeys(TOWERS, 0)
         self.slots, self.last_play, self.ref = [None] * 4, 0, None  # last_play in seconds since the match began
@@ -305,7 +305,7 @@ def record_match(cap, out, max_s=MAX_MATCH_S, wait_s=None):
     ex, rows, ms = Extractor(), [], []
     t0, tick, miss, started, timed_out, stopped = time.time(), 0, 0, None, False, False
     try:
-        with open(out / "states.jsonl", "w") as fj, open(out / "extraction_report.jsonl", "w") as fr:
+        with open(out / "states.jsonl", "w", encoding="utf-8") as fj, open(out / "extraction_report.jsonl", "w", encoding="utf-8") as fr:
             while True:
                 if started is not None and time.time() - started >= max_s:
                     timed_out = True
@@ -416,7 +416,12 @@ def replay(out):
     """Re-extract a finished recording from its saved frames, keeping the original timestamps.
     Unreadable frames leave all three per-row files; their report lines wait in dropped.jsonl and are retried next time."""
     out, ex, rows, rep, dropped = Path(out), Extractor(), [], [], []
-    old = [json.loads(l) for f in ("extraction_report.jsonl", "dropped.jsonl") if (out / f).exists() for l in open(out / f)]
+    old = []
+    for fname in ("extraction_report.jsonl", "dropped.jsonl"):
+        fpath = out / fname
+        if fpath.exists():
+            with open(fpath, encoding="utf-8") as fh:
+                old.extend(json.loads(line) for line in fh)
     for r in sorted(old, key=lambda r: r["i"]):
         im = load(out / f"frames/{r['i']:04d}.png")
         s = ex(im) if im is not None else None
@@ -430,9 +435,9 @@ def replay(out):
     if dropped:
         print(f"dropped {len(dropped)} unreadable frames: {[r['i'] for r in dropped]}")
     lines = lambda rs: "".join(json.dumps(r) + "\n" for r in rs)
-    (out / "dropped.jsonl").write_text(lines(dropped))
-    (out / "extraction_report.jsonl").write_text(lines(rep))
-    (out / "states.jsonl").write_text(lines(message(s, t) for s, t, _ in rows))
+    (out / "dropped.jsonl").write_text(lines(dropped), encoding="utf-8")
+    (out / "extraction_report.jsonl").write_text(lines(rep), encoding="utf-8")
+    (out / "states.jsonl").write_text(lines(message(s, t) for s, t, _ in rows), encoding="utf-8")
     return save(out, [(s["spatial"], s["glob"], s["card_mask"], s["tile_mask"], t, st) for s, t, st in rows])
 
 

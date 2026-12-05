@@ -200,19 +200,24 @@ class FrameStackManager:
         return self.current()
 
     def step_update(self, spatial_batch: np.ndarray, done_mask: np.ndarray) -> np.ndarray:
+        self.step_update_inplace(spatial_batch, done_mask)
+        return self.current()
+
+    def step_update_inplace(self, spatial_batch: np.ndarray, done_mask: np.ndarray) -> np.ndarray:
         if self.frame_stack > 1:
             self._buf[:, :-1] = self._buf[:, 1:]
         self._buf[:, -1] = spatial_batch
-        for i, done in enumerate(done_mask):
-            if done:
-                for k in range(self.frame_stack):
-                    self._buf[i, k] = spatial_batch[i]
-        return self.current()
+        if np.any(done_mask):
+            self._buf[done_mask] = spatial_batch[done_mask, None]
+        return self.current_view()
+
+    def current_view(self) -> np.ndarray:
+        if self.frame_stack == 1:
+            return self._buf[:, 0]
+        return self._buf.reshape(self.num_envs, self.frame_stack * SINGLE_FRAME_CHANNELS, 16, 12)
 
     def current(self) -> np.ndarray:
-        if self.frame_stack == 1:
-            return self._buf[:, 0].copy()
-        return self._buf.reshape(self.num_envs, self.frame_stack * SINGLE_FRAME_CHANNELS, 16, 12).copy()
+        return self.current_view().copy()
 
 
 
@@ -258,14 +263,21 @@ def _spell_mask_for_slots(global_batch: torch.Tensor, slots: torch.Tensor) -> to
 
 # global_vector princess-tower HP slots: ally (13 left, 14 right), enemy (16 left, 17 right).
 MIRROR_GLOBAL_SWAPS: tuple[tuple[int, int], ...] = ((13, 14), (16, 17))
+_MIRROR_PERM_CACHE: dict[tuple[int, str], torch.Tensor] = {}
 
 
 def _mirror_global_perm(dim: int, device: torch.device | str) -> torch.Tensor:
+    key = (dim, str(torch.device(device)))
+    cached = _MIRROR_PERM_CACHE.get(key)
+    if cached is not None:
+        return cached
     perm = list(range(dim))
     for a, b in MIRROR_GLOBAL_SWAPS:
         if a < dim and b < dim:
             perm[a], perm[b] = perm[b], perm[a]
-    return torch.as_tensor(perm, dtype=torch.long, device=device)
+    t = torch.as_tensor(perm, dtype=torch.long, device=device)
+    _MIRROR_PERM_CACHE[key] = t
+    return t
 
 
 def mirror_zone_index(zone_act: torch.Tensor) -> torch.Tensor:
@@ -876,7 +888,8 @@ def _ppo_update(
                     model, sp_b, gv_b, cm_b, tm_b, ca_b, za_b,
                     use_legal_masks=use_legal_masks, spell_mask=spell_b, need_ctx=use_pact,
                 )
-            ev = {k: (v.float() if torch.is_tensor(v) and v.is_floating_point() else v) for k, v in ev.items()}
+            if use_bf16 and device.type == "cuda":
+                ev = {k: (v.float() if torch.is_tensor(v) and v.is_floating_point() else v) for k, v in ev.items()}
             hc = has_choice_all[idx].to(ev["logp"].dtype)
             log_ratio = ev["logp"] - rollout["old_logp"][idx]
             ratio = torch.exp(log_ratio)
@@ -965,7 +978,7 @@ def _ppo_update(
                     h_logits, h_tgt = ev["opp_hand_logits"], rollout["opp_hand"][idx]
                     if hand_valid is not None:
                         h_logits, h_tgt = h_logits[hand_valid], h_tgt[hand_valid]
-                    belief_loss = torch.nn.BCEWithLogitsLoss()(h_logits, h_tgt.to(h_logits.dtype))
+                    belief_loss = F.binary_cross_entropy_with_logits(h_logits, h_tgt.to(h_logits.dtype))
                     loss = loss + aux_belief_coef * belief_loss
                     stats["belief_loss"].append(float(belief_loss.detach().item()))
 
@@ -1120,7 +1133,8 @@ def _collect_rollout(
     hand_fn = getattr(vec_env, "current_opp_hand_multihot", None)
 
     ep_step_starts = [0 for _ in range(num_envs)]
-    stacked = stack_mgr.current()
+    stacked = stack_mgr.current_view()
+    dict_actions = bool(getattr(vec_env, "accepts_dict_actions", False))
 
     for t in range(rollout_steps):
         gvec = obs["global_vector"]
@@ -1144,35 +1158,59 @@ def _collect_rollout(
         with torch.inference_mode():
             act_out = _sample_factored_actions(
                 model,
-                torch.from_numpy(stacked).to(device),
-                torch.from_numpy(gvec).to(device),
+                torch.from_numpy(buf_spatial[t]).to(device),
+                torch.from_numpy(buf_global[t]).to(device),
                 torch.from_numpy(buf_cm[t]).to(device),
                 torch.from_numpy(buf_tm[t]).to(device),
                 use_legal_masks=use_legal_masks,
                 deterministic=False,
             )
 
-        cards = act_out["card_action"].cpu().numpy()
-        zones = act_out["zone_action"].cpu().numpy()
+        # Batch device-to-host transfers (2 syncs per step instead of 7).
+        act_int = torch.stack((act_out["card_action"], act_out["zone_action"]), dim=0).cpu().numpy()
+        act_flt = torch.stack(
+            (
+                act_out["logp"],
+                act_out["card_logp"],
+                act_out["zone_logp"],
+                act_out["value_short"],
+                act_out["value_long"],
+            ),
+            dim=0,
+        ).cpu().numpy()
+        cards, zones = act_int[0], act_int[1]
         buf_card[t] = cards
         buf_zone[t] = zones
-        buf_logp[t] = act_out["logp"].cpu().numpy()
-        buf_card_logp[t] = act_out["card_logp"].cpu().numpy()
-        buf_zone_logp[t] = act_out["zone_logp"].cpu().numpy()
-        buf_val_s[t] = act_out["value_short"].cpu().numpy()
-        buf_val_l[t] = act_out["value_long"].cpu().numpy()
+        buf_logp[t] = act_flt[0]
+        buf_card_logp[t] = act_flt[1]
+        buf_zone_logp[t] = act_flt[2]
+        buf_val_s[t] = act_flt[3]
+        buf_val_l[t] = act_flt[4]
 
-        actions = [
-            {
-                "action_card_slot": int(cards[i]),
-                "action_zone_xy": (
-                    [0, 0]
-                    if int(cards[i]) == 0
-                    else [int(zones[i]) // TACTICAL_COLS, int(zones[i]) % TACTICAL_COLS]
+        if dict_actions:
+            play_mask = cards != 0
+            actions: Any = {
+                "action_card_slot": cards,
+                "action_zone_xy": np.stack(
+                    (
+                        np.where(play_mask, zones // TACTICAL_COLS, 0),
+                        np.where(play_mask, zones % TACTICAL_COLS, 0),
+                    ),
+                    axis=1,
                 ),
             }
-            for i in range(num_envs)
-        ]
+        else:
+            actions = [
+                {
+                    "action_card_slot": int(cards[i]),
+                    "action_zone_xy": (
+                        [0, 0]
+                        if int(cards[i]) == 0
+                        else [int(zones[i]) // TACTICAL_COLS, int(zones[i]) % TACTICAL_COLS]
+                    ),
+                }
+                for i in range(num_envs)
+            ]
 
         next_obs, rewards, terminateds, truncateds, infos = vec_env.step(actions)
         dones = np.logical_or(terminateds, truncateds)
@@ -1201,7 +1239,7 @@ def _collect_rollout(
                 if episode_end_fn is not None:
                     episode_end_fn(i, win_val)
 
-        stacked = stack_mgr.step_update(next_obs["spatial_grid"], dones)
+        stacked = stack_mgr.step_update_inplace(next_obs["spatial_grid"], dones)
         obs = next_obs
 
     with torch.inference_mode():
@@ -1345,9 +1383,13 @@ class LeagueManager:
 
     def refresh_latest(self, model: ClashRoyaleNet) -> None:
         """Freeze a CPU copy of the current main agent for 'latest self' opponents."""
-        clone = build_model(variant=self.variant).to("cpu")
-        clone.load_state_dict({k: v.detach().cpu().clone() for k, v in model.state_dict().items()}, strict=True)
-        self._latest_model = make_frozen_copy(clone)  # type: ignore[assignment]
+        state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        if self._latest_model is None:
+            clone = build_model(variant=self.variant).to("cpu").eval()
+            for p in clone.parameters():
+                p.requires_grad_(False)
+            self._latest_model = clone  # type: ignore[assignment]
+        self._latest_model.load_state_dict(state, strict=True)
 
     def set_num_envs(self, num_envs: int, default_id: str = "scripted:passive") -> None:
         self.env_opp_id = [default_id for _ in range(int(num_envs))]
@@ -1427,18 +1469,21 @@ class LeagueManager:
             sid = int(opp_id.split(":", 1)[1])
             net = self._snapshot_cache.get(sid)
             if net is None:
-                net = build_model(variant=self.variant).to("cpu")
+                net = build_model(variant=self.variant).to("cpu").eval()  # type: ignore[assignment]
                 net.load_state_dict(self.snapshots[self.snapshot_ids.index(sid)], strict=True)
-                net = make_frozen_copy(net)  # type: ignore[assignment]
+                for p in net.parameters():
+                    p.requires_grad_(False)
                 self._snapshot_cache[sid] = net
             return self._policy_opponent(net)
         if opp_id.startswith("exploiter:"):
             k = int(opp_id.split(":", 1)[1])
-            net = build_model(variant=self.variant).to("cpu")
+            net = build_model(variant=self.variant).to("cpu").eval()  # type: ignore[assignment]
             net.load_state_dict(
                 {kk: v.detach().cpu().clone() for kk, v in self.exploiters[k].state_dict().items()}, strict=True
             )
-            return self._policy_opponent(make_frozen_copy(net))  # type: ignore[arg-type]
+            for p in net.parameters():
+                p.requires_grad_(False)
+            return self._policy_opponent(net)
         kind = opp_id.split(":", 1)[1] if ":" in opp_id else "passive"
         return _make_scripted_opponent(kind, seed=seed)
 
@@ -1728,8 +1773,11 @@ def train_ppo_league(
     if use_compile and device.type == "cuda" and hasattr(torch, "compile"):
         try:
             model = torch.compile(model, mode="reduce-overhead")  # type: ignore[assignment]
-        except Exception:
-            pass
+        except Exception as exc:
+            print(
+                f"[league] torch.compile failed ({type(exc).__name__}: {exc}); continuing eager",
+                file=sys.stderr,
+            )
 
     steps_per_update = max(1, num_envs * rollout_steps)
     total_updates = max(1, int(np.ceil(total_steps / steps_per_update)))
@@ -1737,15 +1785,29 @@ def train_ppo_league(
         resolve_critic_warmup_updates(critic_warmup_requested, total_updates) if init_ckpt is not None else 0
     )
 
-    vec_env = VectorizedClashEnv(
-        num_envs=num_envs,
-        opponent=_make_scripted_opponent("passive", seed=seed),
-        reward_config=reward_config,
-        domain_rand=use_domain_rand,
-        seed=seed,
-        auto_reset=True,
-        num_workers=num_workers,
-    )
+    use_rust_vec_env = bool(config.get("use_rust_vec_env", False))
+    vec_env: Any = None
+    if use_rust_vec_env:
+        from sim.rust_env import RustVectorizedClashEnv, load_rust_vec_lib
+
+        if load_rust_vec_lib() is not None:
+            vec_env = RustVectorizedClashEnv(
+                num_envs=num_envs,
+                num_workers=num_workers,
+                seed=seed,
+                opponent_mode=0,
+            )
+            print(f"[league] using full Rust vectorized simulator ({num_envs} envs, {num_workers} threads)", flush=True)
+    if vec_env is None:
+        vec_env = VectorizedClashEnv(
+            num_envs=num_envs,
+            opponent=_make_scripted_opponent("passive", seed=seed),
+            reward_config=reward_config,
+            domain_rand=use_domain_rand,
+            seed=seed,
+            auto_reset=True,
+            num_workers=num_workers,
+        )
     stack_mgr = FrameStackManager(num_envs=num_envs, frame_stack=frame_stack)
     reward_scaler = RunningRewardScaler() if use_reward_scaling else None
     exploiter_reward_scaler = RunningRewardScaler() if use_reward_scaling else None
@@ -1801,7 +1863,11 @@ def train_ppo_league(
                 config=config,
                 reinit=True,
             )
-        except Exception:
+        except Exception as exc:
+            print(
+                f"[league] wandb init failed ({type(exc).__name__}: {exc}); continuing without wandb",
+                file=sys.stderr,
+            )
             wb_run = None
 
     metrics_csv = out_path / "metrics.csv"
@@ -1933,7 +1999,10 @@ def train_ppo_league(
                         league.add_snapshot(raw_model)
                     if update_idx % league_exploiter_interval == 0:
                         exp_idx = (update_idx // league_exploiter_interval) % len(league.exploiters)
-                        exploiter_main_net[0] = make_frozen_copy(copy.deepcopy(raw_model).to("cpu"))  # type: ignore[assignment]
+                        frozen_main = copy.deepcopy(raw_model).to("cpu").eval()
+                        for p in frozen_main.parameters():
+                            p.requires_grad_(False)
+                        exploiter_main_net[0] = frozen_main  # type: ignore[assignment]
                         if exploiter_env is None:
                             n_exp = max(1, min(2, num_envs))
                             exploiter_env = VectorizedClashEnv(

@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 
 DASHBOARD_PORTS = (4173, 5173, 8080)
+WS_MAX_SIZE = 1_048_576  # 1 MiB cap per WebSocket frame to prevent memory exhaustion.
 
 
 def allowed_origins() -> list[str | None]:

@@ -172,8 +172,10 @@ class AdbActionDispatcher:
         serial: str | None = None,
         screen_dims: tuple[int, int] | None = None,
     ) -> None:
+        from vision.adb_executor import validate_serial
+
         self.live_adb = bool(live_adb)
-        self.serial = serial
+        self.serial = validate_serial(serial)
         self._screen_dims = screen_dims
         self.dispatched_commands: list[list[str]] = []
 
@@ -203,19 +205,31 @@ class AdbActionDispatcher:
         if not coords:
             return []
 
+        w, h = self._resolve_screen_dims()
+        validated_coords: list[tuple[int, int]] = []
+        for x, y in coords:
+            ix, iy = int(x), int(y)
+            if not (0 <= ix <= w and 0 <= iy <= h):
+                raise ValueError(f"tap coordinates out of screen bounds {(w, h)}: ({ix}, {iy})")
+            validated_coords.append((ix, iy))
+
         adb_prefix = ["adb"] + (["-s", self.serial] if self.serial else [])
-        commands = [adb_prefix + ["shell", "input", "tap", str(x), str(y)] for x, y in coords]
+        commands = [adb_prefix + ["shell", "input", "tap", str(x), str(y)] for x, y in validated_coords]
         formatted = [" ".join(cmd) for cmd in commands]
 
         if self.live_adb and active_source == "usb_phone":
             for cmd in commands:
-                await asyncio.to_thread(
-                    subprocess.run,
-                    cmd,
-                    check=False,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+                try:
+                    await asyncio.to_thread(
+                        subprocess.run,
+                        cmd,
+                        check=False,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=5.0,
+                    )
+                except (subprocess.TimeoutExpired, OSError) as exc:
+                    logger.warning("ADB tap command failed (%s): %s", " ".join(cmd), exc)
             self.dispatched_commands.extend(commands)
         return formatted
 
@@ -479,6 +493,7 @@ class LiveOrchestrator:
                     try:
                         await asyncio.wait_for(ws.send(json.dumps(reply)), timeout=self.hub.send_timeout_s)
                     except Exception:
+                        logger.debug("control reply send failed", exc_info=True)
                         break
         except Exception:
             logger.debug("ignored error", exc_info=True)
@@ -495,11 +510,17 @@ class LiveOrchestrator:
         """Start the WebSocket server and run the 2 Hz decision loop until stopped."""
         from websockets.asyncio.server import serve
 
-        from serve.ws_security import allowed_origins
+        from serve.ws_security import WS_MAX_SIZE, allowed_origins
 
         period = 1.0 / self.hz
         try:
-            async with serve(self._ws_handler, self.host, self.port, origins=allowed_origins()) as server:
+            async with serve(
+                self._ws_handler,
+                self.host,
+                self.port,
+                origins=allowed_origins(),
+                max_size=WS_MAX_SIZE,
+            ) as server:
                 bound_port = self.port
                 if server.sockets:
                     bound_port = int(server.sockets[0].getsockname()[1])

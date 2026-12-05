@@ -150,6 +150,7 @@ class ScrcpyVideoReader:
         return self
 
     def _run(self) -> None:
+        container = None
         try:
             import av
             container = av.open(self.source, mode="r", format="h264", options=dict(self.AV_OPTIONS))
@@ -169,6 +170,11 @@ class ScrcpyVideoReader:
         except BaseException as exc:  # noqa: BLE001 - surfaced to the consumer by latest()/frames()
             self._error = exc
         finally:
+            if container is not None:
+                try:
+                    container.close()
+                except Exception:  # noqa: BLE001 - closing after stream error
+                    pass
             with self._cv:
                 self._cv.notify_all()
 
@@ -228,13 +234,21 @@ class ScrcpySession:
     @classmethod
     def start(cls, server_jar: str | Path, serial: Optional[str] = None, version: str = DEFAULT_SERVER_VERSION, port: int = 27183,
               adb: str = "adb", connect_timeout: float = 10.0, **server_opts) -> "ScrcpySession":
+        import re
+        from vision.adb_executor import validate_serial
+
         jar = Path(server_jar)
         if not jar.is_file():
             raise FileNotFoundError(f"scrcpy-server jar not found: {jar} (download it from the scrcpy release matching --version)")
+        serial = validate_serial(serial)
+        if not isinstance(version, str) or not re.match(r"^[0-9A-Za-z._-]{1,32}$", version):
+            raise ValueError(f"invalid scrcpy server version: {version!r}")
+        if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+            raise ValueError(f"invalid TCP port: {port!r}")
         base = [adb, *(["-s", serial] if serial else [])]
         scid = secrets.randbits(31)
-        subprocess.run([*base, "push", str(jar), SERVER_REMOTE_PATH], check=True, capture_output=True)
-        subprocess.run([*base, "forward", f"tcp:{port}", f"localabstract:scrcpy_{scid:08x}"], check=True, capture_output=True)
+        subprocess.run([*base, "push", str(jar), SERVER_REMOTE_PATH], check=True, capture_output=True, timeout=30)
+        subprocess.run([*base, "forward", f"tcp:{port}", f"localabstract:scrcpy_{scid:08x}"], check=True, capture_output=True, timeout=10)
         proc = subprocess.Popen([*base, "shell", cls.server_command(version, scid, **server_opts)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         socks: list = []
         try:
@@ -251,9 +265,19 @@ class ScrcpySession:
             return cls(ScrcpyControlClient(control, (w, h)), reader, (w, h), name, tuple(socks), proc, base, port)
         except BaseException:
             for s in socks:
-                s.close()
+                try:
+                    s.close()
+                except OSError:
+                    pass
             proc.kill()
-            subprocess.run([*base, "forward", "--remove", f"tcp:{port}"], capture_output=True)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                subprocess.run([*base, "forward", "--remove", f"tcp:{port}"], capture_output=True, timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
             raise
 
     @staticmethod
@@ -297,7 +321,14 @@ class ScrcpySession:
                 pass
         if self._proc is not None:
             self._proc.kill()
-        subprocess.run([*self._adb, "forward", "--remove", f"tcp:{self._port}"], capture_output=True)
+            try:
+                self._proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        try:
+            subprocess.run([*self._adb, "forward", "--remove", f"tcp:{self._port}"], capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
     def __enter__(self) -> "ScrcpySession":
         return self
