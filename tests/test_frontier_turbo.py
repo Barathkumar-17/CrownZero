@@ -80,12 +80,39 @@ def test_submission_ast_scan_zero_hits() -> None:
     assert SubmissionVerifier.scan(repo) == []
 
 
-def test_fast_c_sim_matches_python_deployed_unit_targeting(monkeypatch):
+def test_fast_c_sim_matches_python_deployed_unit_targeting(monkeypatch, tmp_path):
     """Regression: C/native sub-stepper must target deployed units (deploy_ticks == 0), matching Python."""
+    import shutil
+    import subprocess
+
+    import sim.fast_sim as fast_sim_mod
     import sim.league_env as league_env_mod
     from sim.league_env import CARD_SPECS, ClashRoyaleEnv, _Unit
 
-    def _run_pair(use_native: bool) -> tuple[float, float, int]:
+    # Prefer compiling sim/fast_c_sim.c directly when a C compiler is available (e.g. Ubuntu CI)
+    # so the C deploy_ticks check itself is exercised; otherwise use the pre-built native library.
+    c_src = Path(__file__).resolve().parents[1] / "sim" / "fast_c_sim.c"
+    cc = shutil.which("gcc") or shutil.which("clang") or shutil.which("cc")
+    native_lib = None
+    if cc and c_src.is_file():
+        out_lib = tmp_path / f"_test_fast_c_sim{fast_sim_mod._LIB_EXT}"
+        res = subprocess.run(
+            [cc, "-O2", "-shared", "-fPIC", str(c_src), "-lm", "-o", str(out_lib)],
+            capture_output=True,
+            check=False,
+        )
+        if res.returncode == 0 and out_lib.is_file():
+            monkeypatch.setattr(fast_sim_mod, "LIB_PATH", out_lib)
+            monkeypatch.setattr(fast_sim_mod, "_LIB", None)
+            monkeypatch.setattr(fast_sim_mod, "_LOADED", False)
+            native_lib = fast_sim_mod.load_fast_sim()
+
+    if native_lib is None:
+        native_lib = fast_sim_mod.load_fast_sim()
+    if native_lib is None:
+        pytest.skip("no C compiler or pre-built native sim library available")
+
+    def _run_pair(use_native: bool) -> tuple[float, float, int, bool]:
         env = ClashRoyaleEnv(seed=7)
         env.reset(seed=7)
         u1 = _Unit(uid=1, side=0, spec=CARD_SPECS[0], y=9.0, x=2.5)
@@ -93,16 +120,28 @@ def test_fast_c_sim_matches_python_deployed_unit_targeting(monkeypatch):
         u1.deploy_ticks = 0
         u2.deploy_ticks = 0
         env._units = [u1, u2]
+        used_native = [False]
         if not use_native:
             monkeypatch.setattr(league_env_mod, "run_substeps_fast", lambda *a, **k: False)
         else:
-            monkeypatch.undo()
+            monkeypatch.setattr(fast_sim_mod, "_LIB", native_lib)
+            monkeypatch.setattr(fast_sim_mod, "_LOADED", True)
+            real_fn = fast_sim_mod.run_substeps_fast
+
+            def _tracked(*a, **k):
+                ok = real_fn(*a, **k)
+                used_native[0] = bool(ok)
+                return ok
+
+            monkeypatch.setattr(league_env_mod, "run_substeps_fast", _tracked)
         env.step({"action_card_slot": 0, "action_zone_xy": [5, 5]})
         by_uid = {u.uid: u for u in env._units}
-        return by_uid[1].hp, by_uid[2].hp, by_uid[1].target_uid
+        return by_uid[1].hp, by_uid[2].hp, by_uid[1].target_uid, used_native[0]
 
-    py_hp1, py_hp2, py_tgt = _run_pair(use_native=False)
-    c_hp1, c_hp2, c_tgt = _run_pair(use_native=True)
+    py_hp1, py_hp2, py_tgt, py_native = _run_pair(use_native=False)
+    c_hp1, c_hp2, c_tgt, c_native = _run_pair(use_native=True)
+    assert py_native is False
+    assert c_native is True
     assert py_tgt == 2 and c_tgt == 2
     assert py_hp1 == pytest.approx(c_hp1, abs=1e-3)
     assert py_hp2 == pytest.approx(c_hp2, abs=1e-3)
