@@ -18,7 +18,6 @@ import asyncio
 import base64
 import json
 import math
-import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -480,6 +479,7 @@ async def run_mock_publisher(
 ) -> None:
     """Broadcast validated mock vision_to_policy frames to every connected client at ``hz``."""
     from websockets.asyncio.server import broadcast, serve
+    from serve.ws_security import WS_MAX_SIZE, allowed_origins
 
     clients: set = set()
 
@@ -490,14 +490,8 @@ async def run_mock_publisher(
         finally:
             clients.discard(ws)
 
-    origins: list[str | None] = [None] + [
-        f"http://{h}:{p}" for h in ("127.0.0.1", "localhost") for p in (4173, 5173, 8080)
-    ]
-    extra = os.environ.get("DASHBOARD_ORIGINS", "")
-    origins += [o.strip().rstrip("/") for o in extra.split(",") if o.strip()]
-
     period = 1.0 / hz
-    async with serve(handler, host, port, origins=origins, max_size=1_048_576):
+    async with serve(handler, host, port, origins=allowed_origins(), max_size=WS_MAX_SIZE):
         print(f"[mock] publishing on ws://{host}:{port} at {hz} Hz (seed={seed})", flush=True)
         index = 0
         next_tick = time.monotonic()

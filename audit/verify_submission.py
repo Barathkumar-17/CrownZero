@@ -168,6 +168,8 @@ class SubmissionVerifier:
             failures.append(f"missing model module: {model_path}")
         failures.extend(SubmissionVerifier.scan(repo))
         table, source, log_failures = SubmissionVerifier.load_wandb(logs)
+        if source != "missing":
+            source = SubmissionVerifier._relative(repo, logs)  # no local absolute path in the committed report
         failures.extend(log_failures)
 
         if checkpoint.is_file() and model_path.is_file():
@@ -175,7 +177,11 @@ class SubmissionVerifier:
                 repo, checkpoint, contract, args.smoke_seconds, failures, measured, model_path, fallback_path
             )
 
-        text = SubmissionVerifier.render_report(table, source, measured)
+        note_path = logs / "NOTE.md" if logs.is_dir() else None
+        note = note_path.read_text(encoding="utf-8").strip() if note_path and note_path.is_file() else None
+        latency_path = logs / "LATENCY.md" if logs.is_dir() else None
+        latency = latency_path.read_text(encoding="utf-8").strip() if latency_path and latency_path.is_file() else None
+        text = SubmissionVerifier.render_report(table, source, measured, note, latency)
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(text, encoding="utf-8")
         print(f"report: {report_path}")
@@ -386,21 +392,11 @@ class SubmissionVerifier:
 
     @staticmethod
     def read_checkpoint(path: Path, torch):
-        errors: list[str] = []
-        attempts = (
-            {"map_location": "cpu", "weights_only": True},
-            {"map_location": "cpu", "weights_only": False},
-            {"map_location": "cpu"},
-        )
-        for kwargs in attempts:
-            try:
-                return torch.load(path, **kwargs)
-            except TypeError as exc:
-                errors.append(str(exc))
-            except Exception as exc:
-                errors.append(str(exc))
-        detail = errors[-1] if errors else "unknown error"
-        raise AuditError(f"cannot read checkpoint: {path}: {detail}")
+        """Load a checkpoint as plain weights only. A full pickle is refused, never executed."""
+        try:
+            return torch.load(path, map_location="cpu", weights_only=True)
+        except Exception as exc:
+            raise AuditError(f"cannot read checkpoint as plain weights (weights_only=True): {path}: {exc}") from exc
 
     @staticmethod
     def _tensor_dict(blob, torch) -> bool:
@@ -912,7 +908,13 @@ class SubmissionVerifier:
         return table, source, failures
 
     @staticmethod
-    def render_report(table: dict[str, dict[str, str]], source: str, measured: dict[str, str | None]) -> str:
+    def render_report(
+        table: dict[str, dict[str, str]],
+        source: str,
+        measured: dict[str, str | None],
+        note: str | None = None,
+        latency: str | None = None,
+    ) -> str:
         lines = ["# Benchmark report", ""]
         lines.append("| Run | " + " | ".join(SubmissionVerifier.METRICS) + " |")
         lines.append("| --- | " + " | ".join("---" for _ in SubmissionVerifier.METRICS) + " |")
@@ -923,6 +925,8 @@ class SubmissionVerifier:
                 cells.append(value if value else "missing")
             lines.append(f"| {run} | " + " | ".join(cells) + " |")
         lines.append("")
+        if note:
+            lines.extend([note, ""])
         lines.append(f"Source: {source}")
         lines.append("")
         lines.append("## This run")
@@ -933,6 +937,8 @@ class SubmissionVerifier:
             value = measured.get(key)
             lines.append(f"| {key} | {value if value else 'missing'} |")
         lines.append("")
+        if latency:  # hand-written latency text from audit/logs/LATENCY.md
+            lines.extend([latency, ""])
         return "\n".join(lines)
 
 

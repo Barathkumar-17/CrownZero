@@ -1,4 +1,4 @@
-"""One-command demo, no phone: simulator + trained league policy + dashboard.
+"""One-command demo, no phone: simulator + league policy + dashboard.
 
     python scripts/run_demo.py                      # then open http://127.0.0.1:8080
     python scripts/run_demo.py --checkpoint stable_release/v4-frozen/model.pt

@@ -71,7 +71,7 @@ export default function App() {
               </div>
               <TowersCard towers={frame?.board?.towers} />
             </div>
-          ) : <Proof />}
+          ) : <><h1 className="sr-only">Proof of learning</h1><Proof /></>}
         </div>
       </main>
     </div>

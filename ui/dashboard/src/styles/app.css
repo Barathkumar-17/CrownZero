@@ -38,7 +38,7 @@ main.main { padding: 0; max-width: none; }
 .topbar__u { color: var(--text-quiet); }
 .scroll { flex: 1; min-height: 0; overflow: auto; }
 .page { max-width: 1120px; margin: 0 auto; padding: 8px 32px 56px; display: flex; flex-direction: column; gap: 16px; transition: opacity var(--dur-slow) var(--ease-standard); }
-.page[data-stale="true"] { opacity: .55; }
+.page[data-stale="true"] { opacity: .9; }
 .heading { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 8px; }
 .heading h1 { margin: 0; font-weight: var(--fw-light); font-size: 30px; line-height: 1.1; letter-spacing: -0.025em; color: var(--text-strong); }
 .heading p { margin: 8px 0 0; color: var(--text-quiet); font-size: var(--fs-small); }
@@ -202,7 +202,8 @@ main.main { padding: 0; max-width: none; }
 
 /* ---- accessibility ---- */
 .skip-link { position: fixed; top: -100px; left: 16px; z-index: 9999; padding: 10px 16px; border-radius: var(--radius-md); background: var(--violet-500); color: #fff; font-size: var(--fs-small); text-decoration: none; }
-.skip-link:focus { top: 12px; }
+.skip-link:focus { top: 12px; outline: 2px solid var(--violet-400); }
+.main:focus { outline: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 a:focus-visible, button:focus-visible, .seg button:focus-visible, .sb__grip:focus-visible, .chart__plot:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--violet-400); outline-offset: 2px; }
 

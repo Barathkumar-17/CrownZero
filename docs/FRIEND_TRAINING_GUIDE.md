@@ -12,13 +12,11 @@ This guide walks through training `ClashRoyaleNet` v2 from Clash Royale screen r
 
 ## Step 1: Pull the repository and install dependencies
 
-Clone the repository or pull the latest branch. Use `feat/frontier-2026-rl` while the branch is open, or `main` after the merge.
+Clone the repository, or pull the latest `main` if you already have it.
 
 ```bash
-git clone https://github.com/Hexraei/clash-royale-dl-model.git
-cd clash-royale-dl-model
-git checkout feat/frontier-2026-rl
-git pull origin feat/frontier-2026-rl
+git clone https://github.com/Hexraei/CrownZero.git
+cd CrownZero
 ```
 
 Create a Python 3.12 virtual environment and install `requirements.txt`.
@@ -93,7 +91,7 @@ When the run finishes, it exports the frozen checkpoint, config, schema (`contra
 
 ### Start the live demo stack
 
-Start the policy server with the trained checkpoint in Terminal 1:
+Start the policy server in Terminal 1 with the checkpoint your Step 4 run exported (the copy committed on `main` is untrained initial weights until your run overwrites it):
 
 ```bash
 python -m serve.policy_server --model stable_release/v4-frozen/model.pt
@@ -131,5 +129,5 @@ The audit passes with exit code `0` when all gates succeed:
 
 - Parameter count stays under the `10,000,000` cap (`ClashRoyaleNet` v2 has `1,742,593` parameters)
 - Static AST scans find zero banned external AI APIs, pretrained weight loaders, or hardcoded gameplay rules in `ml/` and `serve/`
-- CPU p95 inference latency stays under `15.0 ms` across 500 forward passes. Last recorded runs: `7.95 ms` (earlier model revision, machine not recorded) and `16.43 ms` (current model, machine not recorded, default threads, `audit/BENCHMARK_REPORT.md`). Re-measure on the demo laptop before quoting a number
+- CPU p95 inference latency stays under `15.0 ms` across 500 forward passes (measured `2.75` to `3.90 ms` p95 in six runs on one laptop, see `audit/BENCHMARK_REPORT.md`)
 - A 60-second blank-weight training run lowers loss strictly below its starting value

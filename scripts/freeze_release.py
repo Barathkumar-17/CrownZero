@@ -83,17 +83,11 @@ def _extract_state_dict(blob: Any, torch: Any, nn: Any) -> dict[str, Any]:
 
 
 def _load_checkpoint_blob(checkpoint: Path, torch: Any) -> Any:
-    last_error: Exception | None = None
-    for kwargs in (
-        {"map_location": "cpu", "weights_only": True},
-        {"map_location": "cpu", "weights_only": False},
-        {"map_location": "cpu"},
-    ):
-        try:
-            return torch.load(checkpoint, **kwargs)
-        except Exception as exc:  # noqa: BLE001
-            last_error = exc
-    raise FreezeError(f"cannot read checkpoint {checkpoint}: {last_error}")
+    """Load a checkpoint as plain weights only. A full pickle is refused, never executed."""
+    try:
+        return torch.load(checkpoint, map_location="cpu", weights_only=True)
+    except Exception as exc:  # noqa: BLE001
+        raise FreezeError(f"cannot read checkpoint as plain weights (weights_only=True) {checkpoint}: {exc}") from exc
 
 
 def _import_build_model(repo_root: Path):

@@ -41,6 +41,8 @@ ORIGINS = allowed_origins()
 
 
 class PhoneSource:
+    """State source and action sink for a real phone over adb (screen capture in, taps out)."""
+
     left = 0  # match timer at the last readable frame
 
     def __init__(self, live: bool):
@@ -53,6 +55,7 @@ class PhoneSource:
         self.cap, self.ex, self.misses, self.in_match = PhoneCapture(), Extractor(), 0, False
 
     def read(self) -> dict:
+        """Capture one frame and return a state message, or {} when no readable match frame is available."""
         # FrameFallback abandons a read that runs past its budget, but the worker thread keeps going. Without this
         # guard the next tick starts a second read that races it on self.ex / self.left / self.state / self.misses.
         busy = self.__dict__.setdefault("_busy", threading.Lock())
@@ -82,6 +85,7 @@ class PhoneSource:
         return self.message(state, ts) if state else {}
 
     def act(self, action: dict | None) -> bool:
+        """Tap the chosen card and zone (dry run unless live). Return True if a play was sent."""
         if not action or action["action_card_slot"] == 0:
             return False
         move = self.executor.from_message(action)
@@ -101,10 +105,13 @@ class PhoneSource:
         return True
 
     def close(self) -> None:
+        """Release the phone capture."""
         self.cap.close()
 
 
 class SimSource:
+    """State source and action sink backed by the local simulator (no phone)."""
+
     in_match = True
 
     def __init__(self, live: bool = False):
@@ -112,12 +119,14 @@ class SimSource:
         self.obs, _ = self.env.reset()
 
     def read(self) -> dict:
+        """Return the simulator's current observation as a state message."""
         grid = np.asarray(self.obs["spatial_grid"], np.float32)
         glob = np.asarray(self.obs["global_vector"], np.float32)
         return encode_state_message(StateFrame(
             int(time.time() * 1000), "local_sim", grid, glob, self.obs["legal_card_mask"], self.obs["legal_tile_mask"]))
 
     def act(self, action: dict | None) -> bool:
+        """Step the simulator with the action (wait if None). Return True if a legal play was made."""
         a = action or {"action_card_slot": 0, "action_zone_xy": [0, 0]}
         self.obs, _, terminated, truncated, info = self.env.step({k: a[k] for k in ("action_card_slot", "action_zone_xy")})
         if terminated or truncated:
@@ -125,10 +134,12 @@ class SimSource:
         return bool(a["action_card_slot"]) and not info.get("illegal")
 
     def close(self) -> None:
+        """Close the simulator environment."""
         self.env.close()
 
 
 def make_sim_env():
+    """Build the simulator environment used by SimSource."""
     from sim.env_wrapper import ClashEnv
     return ClashEnv()  # the opponent always waits; pass one here for a livelier demo
 
@@ -139,6 +150,8 @@ if set(SOURCES) != VALID_SOURCES:
 
 
 class Orchestrator:
+    """Publishes state frames from the chosen source to clients and applies the actions that come back."""
+
     def __init__(self, source: str, live: bool = False, sources=SOURCES, port: int = STATE_PORT, action_url: str = ACTION_URL):
         self.wanted, self.live, self.sources, self.port, self.action_url = source, live, sources, port, action_url
         self.current: str | None = None
@@ -209,6 +222,7 @@ class Orchestrator:
         self.plays += await asyncio.to_thread(source.act, action)
 
     async def run(self) -> None:
+        """Serve clients and run the read, publish and act loop until cancelled."""
         source, retry_at, receiver = None, 0.0, asyncio.create_task(self._actions())
         start_errors: dict[str, str] = {}  # last start failure per source, printed once until it changes
         try:
@@ -245,11 +259,13 @@ class Orchestrator:
 
 
 async def switch(name: str, port: int) -> None:
+    """Ask a running orchestrator on this machine to change its state source."""
     async with connect(f"ws://{HOST}:{port}", max_size=WS_MAX_SIZE) as ws:
         await ws.send(json.dumps({"source": name}))
 
 
 def main() -> None:
+    """Command line entry point."""
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--source", choices=sorted(SOURCES), default="usb_phone")
     p.add_argument("--live", action="store_true", help="really tap the phone (default: dry run)")

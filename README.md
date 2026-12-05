@@ -7,7 +7,7 @@ A compact deep learning agent, built from blank weights, that plays Clash Royale
 | | |
 |---|---|
 | Model | `ClashRoyaleNet` v2 (**1,742,593 parameters**, cap: 10,000,000) and `SpatialPolicyNet` (3,822,567 parameters) |
-| Inference | Laptop CPU, 2 decisions per second (CPU p95 budget: under 15 ms; see [Latency](#latency)) |
+| Inference | Laptop CPU, 2 decisions per second (`ClashRoyaleNet` v2: CPU p95 **2.75 to 3.90 ms** over 500 passes on one laptop, budget under 15 ms; see [Latency](#latency)) |
 | Shipped checkpoint | `stable_release/v4-frozen/` is untrained frontier-model init (`runs/v2_frontier_init.pt`), origin not confirmed. It is not a trained policy. |
 | Pretrained gameplay weights | None. Weights start random. |
 | External AI APIs | None, at training or inference time |
@@ -66,7 +66,7 @@ Every message between processes follows `contracts/state_schema.json` (v1.1.0). 
 
 ## Architecture (`ClashRoyaleNet` v2)
 
-`ml/league_model.py` builds `ClashRoyaleNet` v2 (`variant="final"`, **1,742,593 parameters**, CPU p95 budget under 15 ms, see [Latency](#latency)) from blank random weights. Every layer is pure PyTorch with standard `-1e9` legality masking.
+`ml/league_model.py` builds `ClashRoyaleNet` v2 (`variant="final"`, **1,742,593 parameters**, CPU p95 2.75 to 3.90 ms across 500 forward passes on one laptop, see [Latency](#latency)) from blank random weights. Every layer is pure PyTorch with standard `-1e9` legality masking.
 
 ```mermaid
 flowchart TD
@@ -187,15 +187,28 @@ flowchart TD
     Curriculum --> Loss
 ```
 
-## Latency
-
-CPU p95 budget is under 15 ms across 500 forward passes (`audit/verify_submission.py`). Last recorded runs: 7.95 ms (earlier model revision, machine not recorded) and 16.43 ms (current model, machine not recorded, default threads, `audit/BENCHMARK_REPORT.md`). Latency depends on the machine and thread count, so re-measure on the demo laptop before quoting a number.
-
 ## Training
 
 - **Teammate recording pipeline.** See [docs/FRIEND_TRAINING_GUIDE.md](docs/FRIEND_TRAINING_GUIDE.md) for the copy-pasteable guide to training `ClashRoyaleNet` v2 from `.mp4`, `.mkv`, or `.mov` screen recordings using `scripts/train_from_recordings.py`.
 - **Imitation learning.** Matches we recorded in Training Camp become `(state, action)` labels. The card comes from the hand and elixir changes (`data/state_action_inferrer.py`). The zone comes from the finger-tap log recorded with each match (`vision/tap_logger.py`).
 - **Reinforcement learning.** `sim/env_wrapper.py` wraps the open-source [RoyaleSim](https://pypi.org/project/royalesim/) engine as a Gymnasium environment, with the same state and action as the phone. The opponents are scripted bots: random, passive, bridge spam and heavy beatdown, in `sim/scripted_opponents.py`. Scripted bots are used only as opponents and never inside the agent. Domain randomisation adds troop dropout, tile jitter and tap delay, so the policy does not overfit to the simulator.
+
+## Latency
+
+The contract budget is CPU p95 under 15 ms across 500 forward passes (`contracts/state_schema.json`, `cpu_inference_p95_ms_budget`). We measured `stable_release/v4-frozen/model.pt` (1,742,593 parameters) on one laptop: AMD Ryzen 9 8945HX (16 cores, 32 threads), 31.8 GB RAM, Windows 11, Python 3.12.10, torch 2.15.0+cpu, plugged in, no other jobs running.
+
+```bash
+python audit/verify_submission.py --checkpoint stable_release/v4-frozen/model.pt --report /tmp/report.md
+```
+
+The script times 500 forward passes at batch 1 after 10 warm-up passes. Without `--report` it overwrites `audit/BENCHMARK_REPORT.md`.
+
+| Threads | Runs | p95 per run | Median per run |
+|---|---|---|---|
+| default (torch uses 16) | 3 | 3.07, 2.75, 3.01 ms | 2.38, 2.29, 2.42 ms |
+| 1 (`OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`) | 3 | 3.89, 3.90, 3.62 ms | 3.44, 3.46, 3.40 ms |
+
+All 6 runs were under the 15 ms budget and the script exited with code 0. With the two variables set to 1, torch runs 1 intra-op thread, but its inter-op pool stays at 16. On the same laptop with other jobs running, p95 rose to 4.77 to 7.94 ms. The 16.43 ms in `audit/BENCHMARK_REPORT.md` is from an earlier run on a machine that was not recorded. We did not measure `serve/policy_server.py`, which limits torch to 4 threads.
 
 ## Measured results
 
@@ -207,7 +220,7 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 | State extraction on a live match | 124 of 124 states passed the contract checks (61 s recording) |
 | Deck recognition | All 8 cards read correctly from a live hand |
 | Simulator speed | Earlier README figure: 14,000 to 20,000 steps/s with 64 environments, about 3,500 with one. No script in the repo backed it, so treat it as unverified. Measure it with `python scripts/bench_sim.py` |
-| SpatialPolicyNet forward pass | p95 2.3 to 2.6 ms, laptop under heavy load, 4 threads |
+| `SpatialPolicyNet` forward pass (the other model, not `ClashRoyaleNet` v2) | p95 2.3 to 2.6 ms, laptop under heavy load, 4 threads. Earlier figure, not re-measured; see [Latency](#latency) for `ClashRoyaleNet` v2 |
 | State to action, full processes | p95 4.0 ms (max 38 ms) |
 | Policy server killed | Actions back in 1.0 to 1.5 s |
 | USB cable pulled mid-match | Back 1.0 s after it is plugged in again |
@@ -219,11 +232,11 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 
 - **Done.** The full loop (phone capture, state extraction, policy server, tap executor, dashboard, watchdogs), the simulator environment, the scripted opponents, the data labelling, and the model are complete.
 - **In progress.** Policy training and phone troop-type recognition are still underway. The live state does not yet carry troop positions, so the troop channels of the grid stay empty on the phone while the simulator fills them.
-- The dashboard Proof of learning panel shows real logged curves from the league stack fast run below. Those curves come from an earlier quick test of the pipeline on the old simulator, not a trained model: each ablation logged 256 steps over 1 to 5 evaluation episodes.
+- The dashboard Proof of learning panel shows real logged curves from the league stack fast run below. Those curves come from an earlier quick test of the pipeline on the old simulator, not a trained model: each ablation logged 256 steps with 1 to 2 evaluation episodes per point (`audit/logs/ablation_*.csv`).
 
 ## League training pipeline (Slices 0 to 6)
 
-A second training stack trains `ClashRoyaleNet` v2 with behavioural cloning, curriculum PPO, and multi-agent league self-play. The model uses CoordConv, a 2-stage IMPALA stem, KataGo global-pool and SE residual blocks, a weight-shared looped core, SimBa fusion, a FiLM and cross-attention pointer zone head, and dual-gamma HL-Gauss critics (`1,742,593` parameters under the `10,000,000` cap, CPU p95 budget under 15 ms). Both the training stack and the live loop share `contracts/state_schema.json` version `1.1.0` and `contracts/validators.py`, and `serve/policy_server.py` loads frozen `ClashRoyaleNet` checkpoints directly.
+A second training stack trains `ClashRoyaleNet` v2 with behavioural cloning, curriculum PPO, and multi-agent league self-play. The model uses CoordConv, a 2-stage IMPALA stem, KataGo global-pool and SE residual blocks, a weight-shared looped core, SimBa fusion, a FiLM and cross-attention pointer zone head, and dual-gamma HL-Gauss critics (`1,742,593` parameters under the `10,000,000` cap, CPU p95 under the 15 ms budget, see [Latency](#latency)). Both the training stack and the live loop share `contracts/state_schema.json` version `1.1.0` and `contracts/validators.py`, and `serve/policy_server.py` loads frozen `ClashRoyaleNet` checkpoints directly.
 
 The behavioural-cloning warm start of this stack learns from scripted teacher bots in the simulator (`generate_teacher_dataset` in `scripts/run_all_ablations.py`), not from recorded human matches. Recorded Training Camp matches feed the original stack's labelling (`data/state_action_inferrer.py`).
 
@@ -247,7 +260,7 @@ python -m serve.policy_server --model stable_release/v4-frozen/model.pt
 python -m serve.orchestrator --source local_sim
 ```
 
-`audit/BENCHMARK_REPORT.md` and `audit/logs/` hold the results of the fast run. `STATUS.md` tracks each slice, `docs/STAGE_PITCH_AND_QA.md` has the stage script, and [docs/FRIEND_TRAINING_GUIDE.md](docs/FRIEND_TRAINING_GUIDE.md) covers end-to-end training from screen recordings with `scripts/train_from_recordings.py`.
+`audit/BENCHMARK_REPORT.md` and `audit/logs/` hold the results of an early fast run (2 to 6 games per row) on the old simulator with the old 888,521-parameter net, not results for the current model. `docs/STATUS.md` tracks each slice, `docs/STAGE_PITCH_AND_QA.md` has the stage script, and [docs/FRIEND_TRAINING_GUIDE.md](docs/FRIEND_TRAINING_GUIDE.md) covers end-to-end training from screen recordings with `scripts/train_from_recordings.py`.
 
 ## Quick start
 
@@ -300,14 +313,13 @@ Record a match for training (states, frames and finger taps):
 # PPO stage 1 from blank weights in the simulator (scripted bots as opponents only). Reproduces checkpoints/v1-ppo-s1_*:
 .venv/bin/python ml/train_ppo.py --config ml/configs/ppo.yaml --export-dir checkpoints --export-tag v1-ppo-s1
 .venv/bin/python ml/train_ppo.py --config ml/configs/ppo.yaml --resume runs/<run>/last.pt   # continue a run
-.venv/bin/python ml/train_bc.py --config ml/configs/bc.yaml --max-minutes 2      # blank-weight BC smoke test on synthetic data -> runs/
-.venv/bin/python export/export_ts.py --ckpt runs/<run>/best.pt --tag bc-<run>   # export trained weights -> checkpoints/
+.venv/bin/python ml/train_bc.py --config ml/configs/ablation_bc_default.yaml --data <league.npz> --out runs/bc --epochs 1 --no-wandb --device cpu   # league BC smoke test; <league.npz> from scripts/prepare_recordings.py or scripts/run_all_ablations.py -> runs/bc/best_bc.pt
 ```
 
 `train_ppo.py` writes `runs/<run>/` (config, `metrics.csv`, `last.pt` to resume) and exports three files: `<tag>_<params>M.pt` (TorchScript, for the policy server), its `.json` sidecar (training settings and win rates against each scripted bot, next to a blank-weight baseline), and `<tag>_<params>M_state_dict.pt` (for `audit/verify_submission.py --checkpoint`).
 
-- `CONTRACT_MODEL.md`: how to load and call an exported `.pt` (the interface `serve/policy_server.py` loads).
-- `DATA_FORMAT.md`: the per-match `.npz` layout for real behavioural-cloning data. Switch from synthetic to real data with `synthetic: false` and `data_dir` in `ml/configs/bc.yaml`.
+- `docs/CONTRACT_MODEL.md`: how to load and call an exported `.pt` (the interface `serve/policy_server.py` loads).
+- `docs/DATA_FORMAT.md`: the per-match `.npz` layout for real behavioural-cloning data. Pass real data to `ml/train_bc.py` with `--data <file.npz or directory>`.
 
 ## Which files are live
 
@@ -316,7 +328,7 @@ The repository holds two stacks that share `vision/`, `contracts/`, and `data/`.
 | | League stack (submission) | Original stack (earlier, kept for the phone loop) |
 |---|---|---|
 | Model | `ml/league_model.py`, ClashRoyaleNet, 1,742,593 parameters | `ml/model.py`, SpatialPolicyNet, 3,822,567 parameters |
-| Training | `ml/train_bc_league.py`, `ml/train_ppo_league.py`, `ml/finetune_live.py` | `ml/train_bc.py`, `ml/train_ppo.py` |
+| Training | `ml/train_bc_league.py` (not on main), `ml/train_ppo_league.py`, `ml/finetune_live.py` | `ml/train_bc.py`, `ml/train_ppo.py` |
 | Simulator | `sim/league_env.py`, `sim/league_opponents.py`, `sim/league_domain_rand.py` | `sim/env_wrapper.py` (RoyaleSim), `sim/scripted_opponents.py` |
 | Serving | `serve/league_orchestrator.py`, `serve/league_policy_server.py`, `serve/league_watchdogs.py` | `serve/orchestrator.py`, `serve/policy_server.py`, `serve/watchdogs.py` |
 | Checkpoints | `stable_release/v4-frozen/` (untrained initial weights from `runs/v2_frontier_init.pt`, 1,742,593 parameters, origin unconfirmed) | `checkpoints/` |
@@ -352,7 +364,7 @@ ruff check .                  # lint: syntax errors, undefined names, unused imp
 python scripts/bench_sim.py   # simulator speed, not part of the test suite
 ```
 
-CI (`.github/workflows/tests.yml`) runs pytest on Linux and Windows. Run `ruff check .` yourself: it passes today, but CI does not run it yet. Pytest and ruff are configured in `pyproject.toml`. Not covered yet: the dashboard has no JavaScript tests, and there is no coverage report. Tests that need torch run on CPU. The phone path (`vision/`, `adb`) is tested on recorded frames, not on a live device.
+CI (`.github/workflows/tests.yml`) runs pytest on Linux and Windows and `ruff check .` (ruff 0.17.6) on Linux. Pytest and ruff are configured in `pyproject.toml`. Not covered yet: the dashboard has no JavaScript tests, and there is no coverage report. Tests that need torch run on CPU. The phone path (`vision/`, `adb`) is tested on recorded frames, not on a live device.
 
 ## Rules we hold ourselves to
 
@@ -370,6 +382,10 @@ CI (`.github/workflows/tests.yml`) runs pytest on Linux and Windows. Run `ruff c
 | [@bowsii](https://github.com/bowsii) | Model and training |
 | [@Hexraei](https://github.com/Hexraei) | Phone vision, simulator, serving loop |
 | [@SriyazhiniS](https://github.com/SriyazhiniS) | Match data and benchmarks |
+
+## Accessibility
+
+The dashboard has landmarks, a skip link, labelled controls and graphics, keyboard focus styles and reduced-motion support. See [docs/ACCESSIBILITY.md](docs/ACCESSIBILITY.md) for what is covered and what has not been checked.
 
 ## License
 

@@ -26,7 +26,7 @@ from ml.masks import MASK_VALUE, WAIT_INDEX  # noqa: E402
 from ml.model import DEFAULT_CONFIG, SpatialPolicyNet, build_model, count_params, load_config  # noqa: E402
 
 OUTPUT_NAMES = ["card_logits", "zone_logits", "win_logit", "enemy_elixir"]
-# The net predicts enemy elixir / 10 (DATA_FORMAT.md); serve/policy_server.py reads elixir units.
+# The net predicts enemy elixir / 10 (docs/DATA_FORMAT.md); serve/policy_server.py reads elixir units.
 ELIXIR_SCALE = 10.0
 
 

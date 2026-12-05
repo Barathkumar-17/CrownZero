@@ -119,20 +119,11 @@ def _load_policy_model(repo_root: Path, checkpoint_path: Path):
     if not isinstance(model, nn.Module):
         raise RuntimeError("build_model() did not return an nn.Module")
 
-    blob = None
-    last_err: Exception | None = None
-    for kwargs in (
-        {"map_location": "cpu", "weights_only": True},
-        {"map_location": "cpu", "weights_only": False},
-        {"map_location": "cpu"},
-    ):
-        try:
-            blob = torch.load(checkpoint_path, **kwargs)
-            break
-        except Exception as exc:  # noqa: BLE001
-            last_err = exc
-    if blob is None:
-        raise RuntimeError(f"failed to load checkpoint {checkpoint_path}: {last_err}")
+    # Plain weights only: a full pickle is refused, never executed.
+    try:
+        blob = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"failed to load checkpoint as plain weights (weights_only=True) {checkpoint_path}: {exc}") from exc
 
     state = None
     if isinstance(blob, nn.Module):
