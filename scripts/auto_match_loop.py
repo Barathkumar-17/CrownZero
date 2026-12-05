@@ -69,6 +69,9 @@ def classify(im) -> tuple[str, dict]:
         if w:
             result = "loss" if w[1][1] < im.shape[0] * 0.45 else "win"
         return "end", {"result": result, "ok": ok[1]}
+    qm = find(im, "quick_match", 0.8)
+    if qm:
+        return "quick_match", {"xy": qm[1]}
     if find(im, "dialog_ok", 0.8):
         return "dialog", {}
     if find(im, "menu_training", 0.8):
@@ -107,7 +110,7 @@ def cut_clip(t0: float, t1: float, name: str) -> Path | None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--serial", required=True)
-    ap.add_argument("--mode", choices=("ladder", "training"), default="ladder")
+    ap.add_argument("--mode", choices=("ladder", "2v2", "1v1", "training"), default="ladder")
     ap.add_argument("--max-matches", type=int, default=50)
     ap.add_argument("--stop-after-win", action="store_true")
     a = ap.parse_args()
@@ -155,12 +158,14 @@ def main() -> int:
                 break
         elif screen == "home" and now - last_action > 6:
             last_action = now
-            if a.mode == "ladder":
+            if a.mode != "training":  # ladder / 2v2 / 1v1: the home Battle button plays the mode selected in-game
                 phone.tap(HOME_BATTLE)
             else:
                 phone.tap(MENU); time.sleep(1.5); phone.tap(MENU_TRAINING); time.sleep(2); phone.tap(DIALOG_OK)
             print(f"[loop] queued {a.mode} match {time.strftime('%H:%M:%S')}", flush=True)
             time.sleep(5)
+        elif screen == "quick_match":  # 2v2: pair with a random teammate
+            phone.tap(info["xy"]); time.sleep(5)
         elif screen == "dialog":
             phone.tap(DIALOG_OK); time.sleep(3)
         elif screen == "menu":
