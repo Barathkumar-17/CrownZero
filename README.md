@@ -278,7 +278,7 @@ uv pip install --python .venv/bin/python -r requirements.txt --index-strategy un
 .venv/bin/python export/count_params.py       # parameter budget check: exits 1 at or above the cap
 ```
 
-Export a model with blank weights, so the loop can run before training. The watchdog and `serve.policy_server` read `stable_release/policy.pt` by default. `ServedPolicy` returns the dict the server reads, with enemy elixir in elixir units (0 to 10):
+Export a model with blank weights, so the loop can run before training. The watchdog and `serve.policy_server` read `stable_release/policy.pt` by default. On `main`, `stable_release/policy.pt` is a byte copy of `stable_release/v4-frozen/model.pt` (sha256 `68ad8d64`); running the export below overwrites it with a blank model. `ServedPolicy` returns the dict the server reads, with enemy elixir in elixir units (0 to 10):
 
 ```bash
 .venv/bin/python -c "import torch; from export.export_ts import ServedPolicy; from ml.model import build_model, load_config
