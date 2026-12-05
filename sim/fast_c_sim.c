@@ -261,7 +261,7 @@ void run_substeps_c(
                 if (target_u < 0) {
                     double best_d2 = sight_sq;
                     for (int j = 0; j < n_units; ++j) {
-                        if (u_side[j] != enemy_side || u_hp[j] <= 0.0 || u_deploy[j] <= 0) continue;
+                        if (u_side[j] != enemy_side || u_hp[j] <= 0.0 || u_deploy[j] > 0) continue;
                         if (u_flying[j] && !hits_air) continue;
                         if (ground_melee && ((u_y[j] >= RIVER_Y) != u_ally_half)) {
                             if (fabs(ux - BRIDGE_X0) > 1.5 && fabs(ux - BRIDGE_X1) > 1.5) continue;

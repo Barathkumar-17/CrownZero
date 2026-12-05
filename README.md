@@ -226,7 +226,7 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 | USB cable pulled mid-match | Back 1.0 s after it is plugged in again |
 | Phone to simulator switch | Median 1.43 s to the phone, 0.56 s to the simulator |
 | Trained policy (Stage 2, 24 episodes, seed 2026) | **87.5% win rate** (21/24), **+10.51 mean return** vs **0.0%** (0/24), **-17.32 mean return** for untrained init and Stage 0 BC (+87.5 pp win rate, +27.83 return). Reproduce with `python scripts/eval_release.py --checkpoint stable_release/v4-frozen/model.pt --episodes 24 --seed 2026` |
-| PPO training loss (7.93M total steps: 6.45M Run 1 + 1.48M Stage 2) | Dropped from **3.98** to **1.80** across `audit/training_logs/train_run1_6.45M.csv` and `audit/training_logs/train_run2_7.93M.csv` |
+| PPO training loss (8.02M logged steps: 6.54M Run 1 + 1.48M Stage 2) | Dropped from **3.98** to **1.80** across `audit/training_logs/train_run1_6.45M.csv` (6.54M steps logged, best at 6.45M) and `audit/training_logs/train_run2_7.93M.csv` (1.48M continuation steps from Run 1 best, 7.93M cumulative steps to frozen checkpoint) |
 | 10-match endurance and chaos stress test (`stable_release/v4-frozen/model.pt`) | **PASS**: 0 exceptions, 2,984/2,984 validator checks (100%), 0 legality violations, CPU p50 4.54 ms, p95 6.26 ms (< 15 ms budget) |
 | 10 back-to-back matches (stress test, recorded frames) | No crash; memory, open files and threads stayed flat |
 | Test suite | 530+ tests passed on Ubuntu and Windows CI (`ruff` and `pytest` green) |
