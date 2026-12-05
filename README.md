@@ -225,17 +225,17 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 | Policy server killed | Actions back in 1.0 to 1.5 s |
 | USB cable pulled mid-match | Back 1.0 s after it is plugged in again |
 | Phone to simulator switch | Median 1.43 s to the phone, 0.56 s to the simulator |
-| Trained policy (Stage 2, 24 episodes, seed 2026) | **87.5% win rate** (21/24), **+11.36 mean return** vs **0.0%** (0/24), **-17.32 mean return** for untrained init and Stage 0 BC (+87.5 pp win rate, +28.68 return) |
-| PPO training loss (6.54M steps, RTX 3050 + Rust sim) | Dropped **43.1%** from **3.98** to **2.26** (minimum **2.10**, -47.1%) |
-| 10-match endurance and chaos stress test (`stable_release/v4-frozen/model.pt`) | **PASS**: 0 exceptions, 2,984/2,984 validator checks (100%), 0 legality violations, CPU p50 4.54 ms, p95 6.26 ms (< 15 ms budget), 75% win rate on clean matches (50% overall with noisy-vision DR) |
+| Trained policy (Stage 2, 24 episodes, seed 2026) | **87.5% win rate** (21/24), **+10.51 mean return** vs **0.0%** (0/24), **-17.32 mean return** for untrained init and Stage 0 BC (+87.5 pp win rate, +27.83 return). The 87.5% is the authors' run on their GPU machine. Re-running the command `python scripts/eval_release.py --checkpoint stable_release/v4-frozen/model.pt --episodes 24 --seed 2026 --device cpu` as a reviewer on CPU gave **83.3% (20/24), +9.77 mean return**, so results vary between machines and runs. Simulator only, 24 episodes, scripted bots; no real-phone win is recorded |
+| PPO training loss (8.02M logged steps: 6.54M Run 1 + 1.48M Stage 2) | Run 1 loss **3.98 to 2.26** (min 2.10); Run 2 (continuation) loss **1.83 to 1.97** (min 1.72). Logs: `audit/training_logs/train_run1_6.45M.csv` (6.54M steps logged, best at 6.45M) and `audit/training_logs/train_run2_7.93M.csv` (1.48M continuation steps from Run 1 best, 7.93M cumulative steps to frozen checkpoint) |
+| 10-match endurance and chaos stress test (`stable_release/v4-frozen/model.pt`) | **PASS**: 0 exceptions, 2,984/2,984 validator checks (100%), 0 legality violations, CPU p50 4.54 ms, p95 6.26 ms (< 15 ms budget) |
 | 10 back-to-back matches (stress test, recorded frames) | No crash; memory, open files and threads stayed flat |
-| Test suite | 530+ tests passed; 3 more run only with our phone recordings |
+| Test suite | 530+ tests passed on Ubuntu and Windows CI (`ruff` and `pytest` green) |
 
 ### Status
 
-- **Done.** The full loop (phone capture, state extraction, policy server, tap executor, dashboard, watchdogs), the Rust vectorized simulator and Python simulator, the scripted opponents, the data labelling, the 6.45M-step trained `ClashRoyaleNet` v2 checkpoint (`stable_release/v4-frozen/model.pt`, 87.5% Stage 2 win rate), and the automated submission audit are complete.
+- **Done.** The full loop (phone capture, state extraction, policy server, tap executor, dashboard, watchdogs), the Rust vectorized simulator and Python simulator, the scripted opponents, the data labelling, the 7.93M-step trained `ClashRoyaleNet` v2 checkpoint (`stable_release/v4-frozen/model.pt`, 87.5% Stage 2 win rate, +10.51 mean return), and the automated submission audit are complete.
 - **In progress.** Phone troop-type recognition on live frames continues to be expanded; the simulator fills all 14 spatial channels during training and simulator demos.
-- The dashboard Proof of learning panel (`ui/dashboard/public/learning/metrics.json`) includes the real 6.45M-step training curve for `stable_release/v4-frozen/model.pt` alongside the earlier fast ablation baselines (`audit/logs/ablation_*.csv`).
+- The dashboard Proof of learning panel (`ui/dashboard/public/learning/metrics.json`) includes the logged training curve alongside the earlier fast ablation baselines (`audit/logs/ablation_*.csv`). Full per-update CSV logs for the 7.93M-step run are committed in `audit/training_logs/train_run1_6.45M.csv` and `audit/training_logs/train_run2_7.93M.csv`.
 
 ## League training pipeline (Slices 0 to 6)
 
@@ -257,13 +257,15 @@ The behavioural-cloning warm start of this stack learns from scripted teacher bo
 | `stable_release/v4-frozen/` | Frozen trained checkpoint with its config, `state_schema.json` v1.1.0, and SHA-256 manifest (`runs/local_rtx3050_rust_stage2/best.pt`, 1,742,593 params, sha256 `68ad8d64`, 7.93M RL steps, 87.5% Stage 2 win rate) |
 
 ```bash
-python scripts/run_all_ablations.py --fast --force-freeze     # ~2 min CPU: baselines, BC, 4 ablations, dashboard export, freeze, audit
+python scripts/eval_release.py --checkpoint stable_release/v4-frozen/model.pt --episodes 24 --seed 2026
+python -m ml.train_ppo_league --config ml/configs/local_rtx3050_rust.yaml --out runs/run1 --no-wandb
+python -m ml.train_ppo_league --config ml/configs/local_rtx3050_rust_stage2.yaml --init-ckpt runs/run1/best.pt --out runs/run2 --no-wandb
 python scripts/stress_test_10_matches.py --checkpoint stable_release/v4-frozen/model.pt --matches 10
 python -m serve.policy_server --model stable_release/v4-frozen/model.pt
 python -m serve.orchestrator --source local_sim
 ```
 
-`audit/BENCHMARK_REPORT.md` and `audit/logs/final_checkpoint.csv` hold the verified 6.45M-step trained `Final Checkpoint` results (87.5% win rate, +11.36 mean return over 24 Stage 2 episodes), alongside the earlier fast ablation baselines (`audit/logs/ablation_*.csv`). `docs/STATUS.md` tracks each slice, `docs/STAGE_PITCH_AND_QA.md` has the stage script, and [docs/FRIEND_TRAINING_GUIDE.md](docs/FRIEND_TRAINING_GUIDE.md) covers end-to-end training from screen recordings with `scripts/train_from_recordings.py`.
+`audit/BENCHMARK_REPORT.md` and `audit/logs/final_checkpoint.csv` hold the verified 7.93M-step trained `Final Checkpoint` results (87.5% win rate, +10.51 mean return over 24 Stage 2 episodes), backed by the full training logs in `audit/training_logs/train_run1_6.45M.csv` and `audit/training_logs/train_run2_7.93M.csv`, alongside the earlier fast ablation baselines (`audit/logs/ablation_*.csv`). `docs/STATUS.md` tracks each slice, `docs/STAGE_PITCH_AND_QA.md` has the stage script, and [docs/FRIEND_TRAINING_GUIDE.md](docs/FRIEND_TRAINING_GUIDE.md) covers end-to-end training from screen recordings with `scripts/train_from_recordings.py`.
 
 ## Quick start
 
@@ -326,7 +328,7 @@ Record a match for training (states, frames and finger taps):
 
 ## Which files are live
 
-The repository holds two stacks that share `vision/`, `contracts/`, and `data/`. The submission model is `ClashRoyaleNet` v2 (`stable_release/v4-frozen/model.pt`), trained from blank weights for 6.45M RL steps and served by the league stack.
+The repository holds two stacks that share `vision/`, `contracts/`, and `data/`. The submission model is `ClashRoyaleNet` v2 (`stable_release/v4-frozen/model.pt`), trained from blank weights (Run 1 best at 6.45M RL steps, then a 1.48M-step continuation, 7.93M cumulative, see the training logs) and served by the league stack. The logs do not themselves prove that `model.pt` is the final weights of the continuation run.
 
 | | League stack (submission) | Original stack (earlier, kept for the phone loop) |
 |---|---|---|

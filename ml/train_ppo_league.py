@@ -1786,6 +1786,11 @@ def train_ppo_league(
     )
 
     use_rust_vec_env = bool(config.get("use_rust_vec_env", False))
+    if use_rust_vec_env and use_league:
+        raise ValueError(
+            "Invalid config: use_rust_vec_env=True cannot be combined with use_league=True "
+            "(RustVectorizedClashEnv uses global scripted modes rather than per-env Python league opponents)."
+        )
     vec_env: Any = None
     if use_rust_vec_env:
         from sim.rust_env import RustVectorizedClashEnv, load_rust_vec_lib

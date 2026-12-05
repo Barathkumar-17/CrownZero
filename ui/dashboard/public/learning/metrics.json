@@ -1,6 +1,6 @@
 {
   "is_real_run": true,
-  "note": "Final Trained curve shows the real 6.45M-step PPO training run of ClashRoyaleNet v2 (1,742,593 params, stable_release/v4-frozen/model.pt) on RTX 3050 + Rust sim, lifting Stage 2 win rate from 0.0% to 87.5% (+11.36 mean return) and reducing loss from 3.98 to 2.26.",
+  "note": "Final Trained curve is the logged PPO training run of ClashRoyaleNet v2 (1,742,593 params) on the Rust simulator, 20 points sampled from audit/training_logs/train_run1_6.45M.csv (6.54M steps logged, checkpoint from 6.45M): loss 3.98 to 2.26. The 87.5% (21/24) simulator win rate for stable_release/v4-frozen/model.pt is a separate 24-episode eval; a CPU re-run gave 83.3% (20/24).",
   "mode": "trained_6.45M",
   "generated_at_utc": "2026-12-05T01:52:00Z",
   "runs": [

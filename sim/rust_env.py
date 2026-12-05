@@ -128,8 +128,14 @@ class RustVectorizedClashEnv:
         self._lib.rust_vec_set_opponent(self._ptr, int(mode))
 
     def set_opponent(self, opponent: Any, env_idx: int | None = None) -> None:
-        del env_idx
         name = type(opponent).__name__.lower() if opponent is not None else "passive"
+        if "policy" in name or "league" in name:
+            raise ValueError(
+                "RustVectorizedClashEnv only supports global scripted opponent modes; "
+                "set use_rust_vec_env: false when using per-env league PolicyOpponents"
+            )
+        if env_idx is not None and env_idx != 0:
+            return
         if "passive" in name:
             mode = 0
         elif "random" in name:
