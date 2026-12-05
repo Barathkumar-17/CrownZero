@@ -91,7 +91,7 @@ When the run finishes, it exports the frozen checkpoint, config, schema (`contra
 
 ### Start the live demo stack
 
-Start the policy server in Terminal 1 with the checkpoint your Step 4 run exported (the copy committed on `main` is untrained initial weights until your run overwrites it):
+Start the policy server in Terminal 1 with the checkpoint your Step 4 run exported (the copy committed on `main` is the simulator-trained checkpoint described in the README until your run overwrites it):
 
 ```bash
 python -m serve.policy_server --model stable_release/v4-frozen/model.pt

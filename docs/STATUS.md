@@ -43,7 +43,7 @@ This document tracks engineering completion across Slices 0 through 6 of `docs/A
 ### Slice 4: Sim-to-real calibration and hard freeze (Hours 16 to 18)
 - `ml/finetune_live.py` calibrates a trained `.pt` checkpoint on real `states.npz` USB captures from `vision/state_extractor.py`.
 - `scripts/freeze_release.py` writes an immutable snapshot under `stable_release/<tag>/` containing `model.pt`, `config.yaml`, `state_schema.json`, and `manifest.json` (git SHA, SHA-256 checksums, UTC timestamp, and parameter count), refusing overwrites without `--force`.
-- `stable_release/v4-frozen/` currently holds untrained frontier-model initial weights (runs/v2_frontier_init.pt), 1,742,593 params, origin not yet confirmed. It is not a trained policy.
+- `stable_release/v4-frozen/` holds the `ClashRoyaleNet` v2 checkpoint (1,742,593 params, sha256 `68ad8d64`), trained from blank weights according to the committed logs in `audit/training_logs` (about 8.02M logged steps: Run 1 6.54M plus a 1.48M continuation). Its source file `runs/local_rtx3050_rust_stage2/best.pt` is not committed, so it is not reproduced from a committed checkpoint. Results are simulator only: 87.5% (21/24 episodes vs scripted bots) in the authors' run, 83.3% (20/24) in a reviewer's CPU re-run; no real-phone win is recorded.
 - Remaining live task: record 10 USB phone matches, run `ml/finetune_live.py`, and freeze `stable_release/v4-frozen/`.
 
 ### Slice 5: Endurance stress test and audit gate (Hours 18 to 22)
