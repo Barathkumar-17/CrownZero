@@ -9,7 +9,6 @@ import torch
 from audit.verify_submission import SubmissionVerifier
 from ml.league_model import build_model
 from ml.train_ppo_league import (
-    CardQHead,
     apply_oomd_,
     policy_loss_per_sample,
     train_ppo_league,
