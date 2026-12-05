@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import torch
 
 from audit.verify_submission import SubmissionVerifier
@@ -79,39 +80,25 @@ def test_submission_ast_scan_zero_hits() -> None:
     assert SubmissionVerifier.scan(repo) == []
 
 
-def test_fast_c_sim_matches_python_deployed_unit_targeting():
+def test_fast_c_sim_matches_python_deployed_unit_targeting(monkeypatch):
     """Regression: C/native sub-stepper must target deployed units (deploy_ticks == 0), matching Python."""
-    from sim import fast_sim
-    from sim.league_env import ClashRoyaleEnv, Unit
+    import sim.league_env as league_env_mod
+    from sim.league_env import CARD_SPECS, ClashRoyaleEnv, _Unit
 
     def _run_pair(use_native: bool) -> tuple[float, float, int]:
         env = ClashRoyaleEnv(seed=7)
         env.reset(seed=7)
-        env.units = [
-            Unit(
-                uid=1, side=0, card_id=0, y=9.0, x=2.5, hp=1000.0, max_hp=1000.0,
-                damage=100.0, attack_range=1.5, speed=1.0, sight_range=5.0,
-                attack_cooldown=2, cooldown=0, deploy_ticks=0,
-            ),
-            Unit(
-                uid=2, side=1, card_id=0, y=8.5, x=2.5, hp=1000.0, max_hp=1000.0,
-                damage=100.0, attack_range=1.5, speed=1.0, sight_range=5.0,
-                attack_cooldown=2, cooldown=0, deploy_ticks=0,
-            ),
-        ]
-        orig_lib = fast_sim._LIB
-        orig_tried = fast_sim._LOAD_TRIED
-        try:
-            if not use_native:
-                fast_sim._LIB = None
-                fast_sim._LOAD_TRIED = True
-            else:
-                fast_sim._LOAD_TRIED = False
-            env.step({"action_card_slot": 0, "action_zone_xy": [5, 5]})
-        finally:
-            fast_sim._LIB = orig_lib
-            fast_sim._LOAD_TRIED = orig_tried
-        by_uid = {u.uid: u for u in env.units}
+        u1 = _Unit(uid=1, side=0, spec=CARD_SPECS[0], y=9.0, x=2.5)
+        u2 = _Unit(uid=2, side=1, spec=CARD_SPECS[0], y=8.5, x=2.5)
+        u1.deploy_ticks = 0
+        u2.deploy_ticks = 0
+        env._units = [u1, u2]
+        if not use_native:
+            monkeypatch.setattr(league_env_mod, "run_substeps_fast", lambda *a, **k: False)
+        else:
+            monkeypatch.undo()
+        env.step({"action_card_slot": 0, "action_zone_xy": [5, 5]})
+        by_uid = {u.uid: u for u in env._units}
         return by_uid[1].hp, by_uid[2].hp, by_uid[1].target_uid
 
     py_hp1, py_hp2, py_tgt = _run_pair(use_native=False)
@@ -119,7 +106,7 @@ def test_fast_c_sim_matches_python_deployed_unit_targeting():
     assert py_tgt == 2 and c_tgt == 2
     assert py_hp1 == pytest.approx(c_hp1, abs=1e-3)
     assert py_hp2 == pytest.approx(c_hp2, abs=1e-3)
-    assert py_hp2 < 1000.0
+    assert py_hp2 < CARD_SPECS[0].hp
 
 
 def test_rust_vec_env_rejects_league_config(tmp_path):
@@ -135,4 +122,4 @@ def test_rust_vec_env_rejects_league_config(tmp_path):
         "total_steps": 8,
     }
     with pytest.raises(ValueError, match="use_rust_vec_env"):
-        train_ppo_league(cfg, out_dir=tmp_path, device_override="cpu", use_wandb=False)
+        train_ppo_league(cfg, out_dir=tmp_path, device_name="cpu", use_wandb=False)
