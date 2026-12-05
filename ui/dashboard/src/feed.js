@@ -84,6 +84,9 @@ export function useFeed() {
   const [hist, setHist] = useState({ win: [], mine: [], enemy: [], log: [] })
   const [hz, setHz] = useState(0)
   const [frames, setFrames] = useState(0)
+  const [serverSource, setServerSource] = useState(null) // what the orchestrator is really reading
+  const [sourceError, setSourceError] = useState(null)
+  const wanted = useRef(null) // last source the user asked for: (re)sent whenever the state socket opens
   const socks = useRef([])
   const last = useRef(0)
   const stamps = useRef([])
@@ -140,10 +143,24 @@ export function useFeed() {
         let ws
         try { ws = new WebSocket(url) } catch (err) { console.warn('WebSocket creation failed:', url, err); const t = setTimeout(open, 1500); timers.add(t); return }
         socks.current[i] = ws
-        ws.onopen = () => { attempt = 0; ws.__open = true; openCount.n += 1; setStatus((s) => (s === 'live' ? s : 'stale')) }
+        ws.onopen = () => {
+          attempt = 0; ws.__open = true; openCount.n += 1; setStatus((s) => (s === 'live' ? s : 'stale'))
+          if (i === 0) {
+            // a click made while the socket was down is not lost: send it now, else ask which source is live
+            try { ws.send(JSON.stringify(wanted.current ? { type: 'set_source', source: wanted.current } : { type: 'get_status' })) } catch (err) { console.debug('Control send on open failed:', err) }
+          }
+        }
         ws.onmessage = (ev) => {
           let msg
           try { msg = JSON.parse(ev.data) } catch (err) { console.warn('Malformed WebSocket message:', err); return }
+          if (msg && (msg.type === 'control_ack' || msg.type === 'status')) {
+            if (msg.source) setServerSource(msg.source)
+            if (msg.type === 'control_ack') {
+              if (msg.ok) { setSourceError(null) } else { setSourceError(msg.error || 'source switch failed'); wanted.current = null; console.warn('Source switch refused:', msg.error) }
+            }
+            return
+          }
+          if (msg?.meta?.source) setServerSource(msg.meta.source)
           const parts = classify(msg)
           if (parts.state || parts.action) onData(parts)
         }
@@ -177,6 +194,8 @@ export function useFeed() {
 
   // fire-and-forget: tells the orchestrator which source to read ({"source": ...} on the state socket). Never awaited.
   const requestSource = useCallback((source) => {
+    wanted.current = source
+    setSourceError(null)
     try {
       const ws = socks.current[0]
       if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'set_source', source }))
@@ -184,5 +203,5 @@ export function useFeed() {
       console.warn('Failed to send source switch message:', err)
     }
   }, [])
-  return { frame, status, lat, hist, hz, frames, requestSource }
+  return { frame, status, lat, hist, hz, frames, requestSource, serverSource, sourceError }
 }

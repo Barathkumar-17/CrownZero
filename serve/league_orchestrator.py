@@ -34,6 +34,8 @@ from serve.league_policy_server import DEFAULT_FRAME_STACK, PolicyEngine  # noqa
 from serve.league_watchdogs import FRAME_TIMEOUT_S, FrameFallback  # noqa: E402
 
 VALID_SOURCES = ("local_sim", "usb_phone", "mock")
+PHONE_FRAME_TIMEOUT_S = 0.40  # watchdog budget per tick for the phone (grab + extract), inside the 500 ms tick
+PHONE_CAPTURE_WAIT_S = 0.05  # the phone streams ~60 fps, so a new frame is never more than ~17 ms away
 SOURCE_ALIASES = {
     "sim": "local_sim",
     "local_sim": "local_sim",
@@ -145,19 +147,63 @@ class UsbPhoneStateSource:
         self._last_ts_ms = 0
         self._record_video_path = Path(record_video) if record_video else None
         self._video_writer: Any = None
+        self._rec_stop = False
+        self._rec_thread: Any = None
+        if self._record_video_path is not None:
+            import threading
+
+            # own thread at RECORD_FPS from the capture's newest frame: smooth video, never blocks the 2 Hz loop
+            self._rec_thread = threading.Thread(target=self._record_loop, name="proof-video", daemon=True)
+            self._rec_thread.start()
+
+    RECORD_FPS = 10.0
+
+    def _record_loop(self) -> None:
+        last_ts = 0
+        period = 1.0 / self.RECORD_FPS
+        while not self._rec_stop:
+            t0 = time.monotonic()
+            im, ts = self._capture.peek()
+            if im is not None and ts != last_ts:
+                last_ts = ts
+                self._write_video_frame(im)
+            time.sleep(max(0.0, period - (time.monotonic() - t0)))
 
     def _write_video_frame(self, im: Any) -> None:
+        """Append one RGB frame to the proof video.
+
+        ffmpeg writes a fragmented MP4 (empty moov + one fragment per keyframe), so the file stays playable even if
+        the orchestrator is killed hard (run_demo's terminate() on Windows) and never gets to finalize it.
+        """
         if self._record_video_path is None:
             return
         try:
-            import cv2
-
             h, w = int(im.shape[0]), int(im.shape[1])
             if self._video_writer is None:
                 self._record_video_path.parent.mkdir(parents=True, exist_ok=True)
-                fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-                self._video_writer = cv2.VideoWriter(str(self._record_video_path), fourcc, 2.0, (w, h))
-            self._video_writer.write(cv2.cvtColor(im, cv2.COLOR_RGB2BGR))
+                if self._record_video_path.exists():  # never overwrite an earlier proof recording
+                    stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime(self._record_video_path.stat().st_mtime))
+                    self._record_video_path.rename(self._record_video_path.with_name(f"{self._record_video_path.stem}_{stamp}.mp4"))
+                # wall-clock start, so scripts can cut single matches out of the continuous recording
+                self._record_video_path.with_suffix(".start.json").write_text(
+                    json.dumps({"start_unix": time.time(), "path": str(self._record_video_path)}), encoding="utf-8"
+                )
+                self._video_writer = subprocess.Popen(
+                    [
+                        "ffmpeg", "-y", "-loglevel", "error",
+                        "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}",
+                        "-use_wallclock_as_timestamps", "1", "-i", "-",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+                        "-pix_fmt", "yuv420p", "-g", "20", "-fps_mode", "vfr",
+                        "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                        str(self._record_video_path),
+                    ],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            assert self._video_writer.stdin is not None
+            self._video_writer.stdin.write(memoryview(im).cast("B") if im.flags["C_CONTIGUOUS"] else im.tobytes())
         except Exception:
             logger.debug("video frame write failed", exc_info=True)
 
@@ -165,7 +211,6 @@ class UsbPhoneStateSource:
         im, ts_ms, _stale = self._capture.get(timeout=self._capture_timeout_s)
         if im is None:
             raise TimeoutError("no USB phone frame received")
-        self._write_video_frame(im)
         extracted = self._extractor(im)
         if extracted is None:
             raise ValueError("phone frame is outside an active match")
@@ -180,19 +225,108 @@ class UsbPhoneStateSource:
         return None
 
     def close(self) -> None:
+        self._rec_stop = True
+        if self._rec_thread is not None:
+            self._rec_thread.join(timeout=2)
         if self._video_writer is not None:
             try:
-                self._video_writer.release()
+                if self._video_writer.stdin is not None:
+                    self._video_writer.stdin.close()
+                self._video_writer.wait(timeout=10)
             except Exception:
-                logger.debug("video writer release failed", exc_info=True)
+                logger.debug("video writer close failed", exc_info=True)
+                try:
+                    self._video_writer.kill()
+                except Exception:
+                    pass
             self._video_writer = None
         self._capture.close()
 
 
+class PersistentAdbShell:
+    """One long-lived ``adb shell`` process that takes tap scripts on stdin.
+
+    Spawning ``adb shell input tap`` twice per action costs ~110 ms per process on Windows (226 ms per card play,
+    measured on the USB phone). Writing one line into an already-open shell costs ~0 ms on the host; the phone then
+    runs both taps back to back (~85 ms device-side). Output is drained on a thread so the pipe never fills.
+    """
+
+    def __init__(self, adb_prefix: list[str]) -> None:
+        import threading
+
+        self._prefix = list(adb_prefix)
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[bytes] | None = None
+
+    def _ensure(self) -> subprocess.Popen[bytes]:
+        import threading
+
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        proc = subprocess.Popen(
+            self._prefix + ["shell"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            bufsize=0,
+        )
+
+        def _drain(stream: Any) -> None:
+            try:
+                while stream.read(4096):
+                    pass
+            except (OSError, ValueError):
+                pass
+
+        threading.Thread(target=_drain, args=(proc.stdout,), name="adb-shell-drain", daemon=True).start()
+        self._proc = proc
+        return proc
+
+    def run(self, script: str) -> None:
+        """Send one shell line; never waits for the phone. Restarts the shell once if it died."""
+        line = (script.strip() + "\n").encode("ascii")
+        with self._lock:
+            for attempt in range(2):
+                proc = self._ensure()
+                try:
+                    assert proc.stdin is not None
+                    proc.stdin.write(line)
+                    proc.stdin.flush()
+                    return
+                except (OSError, ValueError):
+                    self._kill_locked()
+                    if attempt:
+                        raise
+
+    def _kill_locked(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        try:
+            if proc.stdin is not None:
+                proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.kill()
+            proc.wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    def close(self) -> None:
+        with self._lock:
+            self._kill_locked()
+
+
 class AdbActionDispatcher:
-    """Maps canonical policy actions to ADB taps with safe ``--dry-run`` default."""
+    """Maps canonical policy actions to ADB taps with safe ``--dry-run`` default.
+
+    Live taps go through one persistent ``adb shell`` (card tap + tile tap in a single line); if that shell cannot
+    be used, one combined ``adb shell "input tap ..; input tap .."`` call is the fallback (never two processes).
+    """
 
     DEFAULT_SCREEN_DIMS = (1080, 2408)
+    TAP_GAP_S = 0.05  # on-phone pause between the card tap and the tile tap so the card selection registers
 
     def __init__(
         self,
@@ -207,6 +341,17 @@ class AdbActionDispatcher:
         self.serial = validate_serial(serial)
         self._screen_dims = screen_dims
         self.dispatched_commands: list[list[str]] = []
+        self._shell: PersistentAdbShell | None = None
+        self.last_dispatch_ms: float | None = None
+
+    def tap_script(self, coords: list[tuple[int, int]]) -> str:
+        """Device-side shell line that performs all taps of one action in order."""
+        return f"; sleep {self.TAP_GAP_S:g}; ".join(f"input tap {x} {y}" for x, y in coords)
+
+    def close(self) -> None:
+        if self._shell is not None:
+            self._shell.close()
+            self._shell = None
 
     def _resolve_screen_dims(self) -> tuple[int, int]:
         if self._screen_dims is not None:
@@ -255,18 +400,26 @@ class AdbActionDispatcher:
         formatted = [" ".join(cmd) for cmd in commands]
 
         if self.live_adb and active_source == "usb_phone":
-            for cmd in commands:
+            script = self.tap_script(validated_coords)
+            t0 = time.perf_counter()
+            try:
+                if self._shell is None:
+                    self._shell = PersistentAdbShell(adb_prefix)
+                self._shell.run(script)
+            except (OSError, ValueError) as exc:
+                logger.warning("persistent adb shell failed (%s); using one combined adb shell call", exc)
                 try:
                     await asyncio.to_thread(
                         subprocess.run,
-                        cmd,
+                        adb_prefix + ["shell", script],
                         check=False,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         timeout=5.0,
                     )
-                except (subprocess.TimeoutExpired, OSError) as exc:
-                    logger.warning("ADB tap command failed (%s): %s", " ".join(cmd), exc)
+                except (subprocess.TimeoutExpired, OSError) as exc2:
+                    logger.warning("ADB tap command failed (%s): %s", script, exc2)
+            self.last_dispatch_ms = (time.perf_counter() - t0) * 1000
             self.dispatched_commands.extend(commands)
         return formatted
 
@@ -396,14 +549,14 @@ class LiveOrchestrator:
         self.record_video = Path(record_video) if record_video else None
         self.dispatcher = AdbActionDispatcher(live_adb=live_adb, serial=adb_serial)
         self.hub = BroadcastHub(send_timeout_s=send_timeout_s)
-        self.fallback = FrameFallback(timeout_s=self.frame_timeout_s)
+        self.fallback = FrameFallback(timeout_s=self._fallback_timeout(canonicalize_source_name(source)))
 
         self._source_factories: dict[str, Callable[[], StateSource]] = {
             "mock": lambda: MockStateSource(seed=self.seed),
             "local_sim": lambda: LocalSimStateSource(seed=self.seed),
             "usb_phone": lambda: UsbPhoneStateSource(
                 serial=self.adb_serial,
-                capture_timeout_s=self.frame_timeout_s,
+                capture_timeout_s=min(self.frame_timeout_s, PHONE_CAPTURE_WAIT_S),
                 record_video=self.record_video,
             ),
         }
@@ -419,6 +572,12 @@ class LiveOrchestrator:
         self.stale_frames = 0
         self.last_envelope: dict[str, Any] | None = None
         self.last_error: str | None = None
+
+    def _fallback_timeout(self, source: str) -> float:
+        """The phone needs time to decode + extract (~120-170 ms on a loaded CPU): give it most of the 2 Hz tick."""
+        if source == "usb_phone":
+            return max(self.frame_timeout_s, PHONE_FRAME_TIMEOUT_S)
+        return self.frame_timeout_s
 
     @property
     def active_source_name(self) -> str:
@@ -436,6 +595,8 @@ class LiveOrchestrator:
             "stale_frames": self.stale_frames,
             "clients": self.hub.client_count,
             "last_error": self.last_error,
+            "last_dispatch_ms": self.dispatcher.last_dispatch_ms,
+            "record_video": str(self.record_video) if self.record_video else None,
         }
 
     async def switch_source(self, target_source: str) -> dict[str, Any]:
@@ -459,7 +620,7 @@ class LiveOrchestrator:
             old_source = self._source
             self._source = new_source
             self._active_source_name = canonical
-            self.fallback = FrameFallback(timeout_s=self.frame_timeout_s)
+            self.fallback = FrameFallback(timeout_s=self._fallback_timeout(canonical))
             self.engine.reset()
             self.last_error = None
             try:
@@ -487,7 +648,12 @@ class LiveOrchestrator:
         policy_msg = self.engine.infer(state_msg)
 
         src.on_action(policy_msg)
-        tap_cmds = await self.dispatcher.dispatch(policy_msg, active_source=src_name)
+        # Never tap on a stale (replayed) frame: the deterministic policy would repeat the last play on the same
+        # picture, spending elixir twice. Fresh frames only reach the phone.
+        if frame_result.stale and src_name == "usb_phone":
+            tap_cmds = []
+        else:
+            tap_cmds = await self.dispatcher.dispatch(policy_msg, active_source=src_name)
 
         self.ticks += 1
         envelope = {
@@ -500,6 +666,7 @@ class LiveOrchestrator:
                 "live_adb": self.dispatcher.live_adb,
                 "tick": self.ticks,
                 "tap_commands": tap_cmds,
+                "dispatch_ms": self.dispatcher.last_dispatch_ms if tap_cmds and self.dispatcher.live_adb else None,
             },
         }
         self.last_envelope = envelope
@@ -598,6 +765,7 @@ class LiveOrchestrator:
 
     async def close(self) -> None:
         await self.hub.close_all()
+        self.dispatcher.close()
         try:
             self._source.close()
         except Exception:

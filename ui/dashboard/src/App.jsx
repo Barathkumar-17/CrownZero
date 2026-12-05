@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useFeed } from './feed.js'
 import Sidebar, { useSidebar } from './components/Sidebar.jsx'
 import { Topbar, Heading } from './components/Toolbar.jsx'
@@ -7,34 +7,26 @@ import Hand from './components/Hand.jsx'
 import { WinProbCard, ElixirCard, EnemyElixirTile, LatencyTile, Top3Card, RecentCard, TowersCard, MatchCard } from './components/Monitor.jsx'
 import Proof from './components/Proof.jsx'
 
-const loadSource = () => {
-  try {
-    return localStorage.getItem('source') || 'usb_phone'
-  } catch (err) {
-    console.debug('Could not read saved source:', err)
-    return 'usb_phone'
-  }
-}
-
 export default function App() {
-  const { frame, status, lat, hist, hz, frames, requestSource } = useFeed()
+  const { frame, status, lat, hist, hz, frames, requestSource, serverSource, sourceError } = useFeed()
   const [tab, setTab] = useState(location.hash === '#proof' ? 'proof' : 'live')
-  const [source, setSource] = useState(loadSource)
+  // the toggle shows the source the orchestrator really reads; a click shows as pending until the server confirms it
+  const [pending, setPending] = useState(null)
+  useEffect(() => {
+    if (sourceError || (pending && pending === serverSource)) setPending(null)
+  }, [serverSource, sourceError, pending])
+  const source = pending || serverSource || 'local_sim'
   const [sb, setSb] = useSidebar()
   const p = frame?.policy
   const onSource = useCallback((s) => {
-    setSource(s)
-    try {
-      localStorage.setItem('source', s)
-    } catch (err) {
-      console.debug('Could not save source:', err)
-    }
+    setPending(s)
     requestSource(s)
   }, [requestSource])
   const stale = status === 'offline' || status === 'connecting'
 
   const g = frame?.vision?.global_vector
   const sub = status === 'live' && g ? `Match ${Math.floor((g[1] * 180) / 60)}:${String(Math.floor(g[1] * 180) % 60).padStart(2, '0')} · ${hz.toFixed(1)} decisions per second` : 'Waiting for the policy server'
+  const subLine = sourceError ? `Live USB Phone failed: ${sourceError}` : pending ? `Switching to ${pending === 'usb_phone' ? 'Live USB Phone' : 'Local Simulator'}…` : sub
 
   return (
     <div className="app">
@@ -46,7 +38,7 @@ export default function App() {
         <div className="scroll">
           {tab === 'live' ? (
             <div className="page" data-stale={stale}>
-              <Heading title="Live battle" sub={sub} source={source} onSource={onSource} />
+              <Heading title="Live battle" sub={subLine} source={source} onSource={onSource} />
               <div className="row-a">
                 <section className="card hero-card" aria-labelledby="board-heading">
                   <header className="card__h"><h2 id="board-heading">Board</h2><em aria-live="polite">{p ? (p.action_card_slot === 0 ? 'Holding elixir (wait)' : `Plays slot ${p.action_card_slot} at ${p.action_zone_xy?.join(', ')}`) : ''}</em></header>

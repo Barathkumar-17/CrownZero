@@ -65,6 +65,7 @@ class RustVectorizedClashEnv:
         num_workers: int = 8,
         seed: int = 42,
         opponent_mode: int = -1,
+        domain_rand: bool = False,
     ) -> None:
         lib = load_rust_vec_lib()
         if lib is None:
@@ -75,6 +76,10 @@ class RustVectorizedClashEnv:
             )
         self._lib = lib
         self.num_envs = int(num_envs)
+        self._domain_rand = bool(domain_rand)
+        self._dr_progress = 0.0
+        self._rng = np.random.default_rng(int(seed) + 1337)
+        self._mirror_mask = (np.arange(self.num_envs) % 2) == 1
         self._ptr = lib.rust_vec_create(self.num_envs, int(num_workers), int(seed), int(opponent_mode))
 
         # Preallocated zero-copy NumPy buffers filled directly by Rust.
@@ -138,7 +143,27 @@ class RustVectorizedClashEnv:
         self._lib.rust_vec_set_opponent(self._ptr, mode)
 
     def set_progress(self, progress: float) -> None:
-        del progress
+        self._dr_progress = float(np.clip(progress, 0.0, 1.0))
+
+    def _apply_obs_transforms(self) -> None:
+        if not self._domain_rand:
+            return
+        # 1. Symmetrize half the parallel envs horizontally so the policy cannot collapse to one bridge.
+        m = self._mirror_mask
+        self._spatial[m] = self._spatial[m, :, :, ::-1]
+        self._tile_mask[m] = self._tile_mask[m, :, ::-1]
+        g = self._global
+        a_l, a_r = g[m, 13].copy(), g[m, 14].copy()
+        e_l, e_r = g[m, 16].copy(), g[m, 17].copy()
+        g[m, 13], g[m, 14] = a_r, a_l
+        g[m, 16], g[m, 17] = e_r, e_l
+
+        # 2. Phone-matched vision domain randomization: troop dropout (20% -> 55%) + minor HP read jitter.
+        drop_p = 0.20 + 0.35 * self._dr_progress
+        keep = self._rng.random((self.num_envs, 12, 16, 12), dtype=np.float32) >= drop_p
+        self._spatial[:, :12] *= keep
+        hp_noise = self._rng.normal(0.0, 0.015, size=(self.num_envs, 6)).astype(np.float32)
+        g[:, 12:18] = np.clip(g[:, 12:18] + hp_noise, 0.0, 1.0)
 
     def reset(
         self,
@@ -154,6 +179,7 @@ class RustVectorizedClashEnv:
             self._tile_mask_p,
             self._opp_hand_p,
         )
+        self._apply_obs_transforms()
         for item in self._infos:
             item["enemy_elixir"] = 5.0
             item["win"] = 0.5
@@ -178,6 +204,11 @@ class RustVectorizedClashEnv:
                 rows[i] = int(xy[0])
                 cols[i] = int(xy[1])
 
+        if self._domain_rand:
+            # Un-mirror columns for mirrored envs before stepping the Rust simulator.
+            m = self._mirror_mask
+            self._cols_buf[m] = 11 - self._cols_buf[m]
+
         self._lib.rust_vec_step(
             self._ptr,
             self._slots_p,
@@ -193,6 +224,7 @@ class RustVectorizedClashEnv:
             self._enemy_elixir_p,
             self._opp_hand_p,
         )
+        self._apply_obs_transforms()
         np.not_equal(self._dones, 0, out=self._dones_bool)
         elixirs = self._enemy_elixir.tolist()
         wins = self._wins.tolist()

@@ -46,10 +46,14 @@ class PhoneCapture:
                                                "--bit-rate", "8000000", "--time-limit", "180", "-"],
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             self._procs = [rec]  # registered at once: if the ffmpeg start below fails, _kill() still reaches rec
-            # small probesize matters: the default buffers megabytes before emitting frame 1
+            # small probesize matters: the default buffers megabytes before emitting frame 1.
+            # NO "-fflags nobuffer": it drops the packets read while probing, i.e. the first IDR frame, so the decoder
+            # starts on a P frame, hits "Frame num gap", and synthesizes ~65k missing frames: ~10 s with no picture
+            # at every (re)start. Without it, frame 1 arrives ~0.4 s after launch. "-threads 1" + low_delay: no
+            # frame-threading queue, each frame is emitted as soon as it is decoded.
             try:
                 dec = subprocess.Popen(["ffmpeg", "-loglevel", "quiet", "-probesize", "32", "-analyzeduration", "0",
-                                        "-fflags", "nobuffer", "-flags", "low_delay", "-f", "h264", "-i", "-",
+                                        "-flags", "low_delay", "-threads", "1", "-f", "h264", "-i", "-",
                                         "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
                                        stdin=rec.stdout, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             finally:
@@ -106,6 +110,11 @@ class PhoneCapture:
         if silent:  # outside the lock: _kill waits for the processes to exit
             self._kill()  # ends the blocked read in _loop, which starts a new stream
         return got
+
+    def peek(self):
+        """-> (newest frame or None, its host receive time ms), without waiting or marking it as given."""
+        with self._cond:
+            return self._frame, self._ts
 
     def close(self):
         self._stop = True

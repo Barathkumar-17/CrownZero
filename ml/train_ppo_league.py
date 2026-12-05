@@ -1796,8 +1796,9 @@ def train_ppo_league(
                 num_workers=num_workers,
                 seed=seed,
                 opponent_mode=0,
+                domain_rand=use_domain_rand,
             )
-            print(f"[league] using full Rust vectorized simulator ({num_envs} envs, {num_workers} threads)", flush=True)
+            print(f"[league] using full Rust vectorized simulator ({num_envs} envs, {num_workers} threads, dr={use_domain_rand})", flush=True)
     if vec_env is None:
         vec_env = VectorizedClashEnv(
             num_envs=num_envs,
