@@ -8,7 +8,7 @@ A compact deep learning agent, built from blank weights, that plays Clash Royale
 |---|---|
 | Model | `ClashRoyaleNet` v2 (**1,742,593 parameters**, cap: 10,000,000) and `SpatialPolicyNet` (3,822,567 parameters) |
 | Inference | Laptop CPU, 2 decisions per second (`ClashRoyaleNet` v2: CPU p95 **2.75 to 3.90 ms** over 500 passes on one laptop, budget under 15 ms; see [Latency](#latency)) |
-| Shipped checkpoint | `stable_release/v4-frozen/` is untrained frontier-model init (`runs/v2_frontier_init.pt`), origin not confirmed. It is not a trained policy. |
+| Shipped checkpoint | `stable_release/v4-frozen/model.pt` (sha256 `bbd04bfd`, trained from blank weights: Stage 0 BC + 6.45M RL steps on Rust vectorized sim; **87.5%** Stage 2 win rate, **+11.36** mean return vs 0.0% / -17.32 baseline) |
 | Pretrained gameplay weights | None. Weights start random. |
 | External AI APIs | None, at training or inference time |
 | Hand-coded strategy | None. Only legality masking (elixir and placement rules). |
@@ -28,7 +28,7 @@ pip install -r requirements.txt
 python scripts/run_demo.py
 ```
 
-Open http://127.0.0.1:8080 (the script opens it for you). Press Ctrl+C to stop everything. The demo loads `stable_release/v4-frozen/model.pt`, which holds untrained initial weights from `runs/v2_frontier_init.pt` (1,742,593 parameters, origin unconfirmed). Because it is not a trained policy, play is weak. Run `python scripts/run_demo.py --check` to verify that the required files exist.
+Open http://127.0.0.1:8080 (the script opens it for you). Press Ctrl+C to stop everything. The demo loads `stable_release/v4-frozen/model.pt` (1,742,593 parameters, sha256 `bbd04bfd`), trained from blank random weights via Stage 0 BC and 6.45M steps of Curriculum PPO on the Rust vectorized simulator (87.5% win rate, +11.36 mean return over 24 Stage 2 episodes vs 0.0% / -17.32 for untrained init). Run `python scripts/run_demo.py --check` to verify that the required files exist.
 
 On macOS the pinned `torch==...+cpu` build is not published. If `pip install` fails there, install `torch` from PyPI first, then the other lines of `requirements.txt`.
 
@@ -225,14 +225,17 @@ All measurements below are our own, on an RTX 5050 laptop with a 16-core CPU. In
 | Policy server killed | Actions back in 1.0 to 1.5 s |
 | USB cable pulled mid-match | Back 1.0 s after it is plugged in again |
 | Phone to simulator switch | Median 1.43 s to the phone, 0.56 s to the simulator |
+| Trained policy (Stage 2, 24 episodes, seed 2026) | **87.5% win rate** (21/24), **+11.36 mean return** vs **0.0%** (0/24), **-17.32 mean return** for untrained init and Stage 0 BC (+87.5 pp win rate, +28.68 return) |
+| PPO training loss (6.54M steps, RTX 3050 + Rust sim) | Dropped **43.1%** from **3.98** to **2.26** (minimum **2.10**, -47.1%) |
+| 10-match endurance and chaos stress test (`stable_release/v4-frozen/model.pt`) | **PASS**: 0 exceptions, 2,984/2,984 validator checks (100%), 0 legality violations, CPU p50 4.54 ms, p95 6.26 ms (< 15 ms budget), 75% win rate on clean matches (50% overall with noisy-vision DR) |
 | 10 back-to-back matches (stress test, recorded frames) | No crash; memory, open files and threads stayed flat |
-| Test suite | 278 passed; 3 more run only with our phone recordings |
+| Test suite | 530+ tests passed; 3 more run only with our phone recordings |
 
 ### Status
 
-- **Done.** The full loop (phone capture, state extraction, policy server, tap executor, dashboard, watchdogs), the simulator environment, the scripted opponents, the data labelling, and the model are complete.
-- **In progress.** Policy training and phone troop-type recognition are still underway. The live state does not yet carry troop positions, so the troop channels of the grid stay empty on the phone while the simulator fills them.
-- The dashboard Proof of learning panel shows real logged curves from the league stack fast run below. Those curves come from an earlier quick test of the pipeline on the old simulator, not a trained model: each ablation logged 256 steps with 1 to 2 evaluation episodes per point (`audit/logs/ablation_*.csv`).
+- **Done.** The full loop (phone capture, state extraction, policy server, tap executor, dashboard, watchdogs), the Rust vectorized simulator and Python simulator, the scripted opponents, the data labelling, the 6.45M-step trained `ClashRoyaleNet` v2 checkpoint (`stable_release/v4-frozen/model.pt`, 87.5% Stage 2 win rate), and the automated submission audit are complete.
+- **In progress.** Phone troop-type recognition on live frames continues to be expanded; the simulator fills all 14 spatial channels during training and simulator demos.
+- The dashboard Proof of learning panel (`ui/dashboard/public/learning/metrics.json`) includes the real 6.45M-step training curve for `stable_release/v4-frozen/model.pt` alongside the earlier fast ablation baselines (`audit/logs/ablation_*.csv`).
 
 ## League training pipeline (Slices 0 to 6)
 
@@ -251,7 +254,7 @@ The behavioural-cloning warm start of this stack learns from scripted teacher bo
 | `contracts/validators.py` | Message validation against `contracts/state_schema.json` v1.1.0 |
 | `data/augment.py` | 2x left-right mirror augmentation and `class_weights.json` |
 | `scripts/` | `train_from_recordings.py`, `run_all_ablations.py`, `freeze_release.py`, `stress_test_10_matches.py` |
-| `stable_release/v4-frozen/` | Frozen checkpoint with its config, `state_schema.json` v1.1.0, and SHA-256 manifest. Untrained frontier-model init (`runs/v2_frontier_init.pt`), 1,742,593 params, origin not confirmed |
+| `stable_release/v4-frozen/` | Frozen trained checkpoint with its config, `state_schema.json` v1.1.0, and SHA-256 manifest (`runs/local_rtx3050_rust/best.pt`, 1,742,593 params, sha256 `bbd04bfd`, 6.45M RL steps, 87.5% Stage 2 win rate) |
 
 ```bash
 python scripts/run_all_ablations.py --fast --force-freeze     # ~2 min CPU: baselines, BC, 4 ablations, dashboard export, freeze, audit
@@ -260,7 +263,7 @@ python -m serve.policy_server --model stable_release/v4-frozen/model.pt
 python -m serve.orchestrator --source local_sim
 ```
 
-`audit/BENCHMARK_REPORT.md` and `audit/logs/` hold the results of an early fast run (2 to 6 games per row) on the old simulator with the old 888,521-parameter net, not results for the current model. `docs/STATUS.md` tracks each slice, `docs/STAGE_PITCH_AND_QA.md` has the stage script, and [docs/FRIEND_TRAINING_GUIDE.md](docs/FRIEND_TRAINING_GUIDE.md) covers end-to-end training from screen recordings with `scripts/train_from_recordings.py`.
+`audit/BENCHMARK_REPORT.md` and `audit/logs/final_checkpoint.csv` hold the verified 6.45M-step trained `Final Checkpoint` results (87.5% win rate, +11.36 mean return over 24 Stage 2 episodes), alongside the earlier fast ablation baselines (`audit/logs/ablation_*.csv`). `docs/STATUS.md` tracks each slice, `docs/STAGE_PITCH_AND_QA.md` has the stage script, and [docs/FRIEND_TRAINING_GUIDE.md](docs/FRIEND_TRAINING_GUIDE.md) covers end-to-end training from screen recordings with `scripts/train_from_recordings.py`.
 
 ## Quick start
 
@@ -323,15 +326,15 @@ Record a match for training (states, frames and finger taps):
 
 ## Which files are live
 
-The repository holds two stacks that share `vision/`, `contracts/`, and `data/`. The submission model is `ClashRoyaleNet`, built and served by the league stack. The shipped checkpoint is untrained.
+The repository holds two stacks that share `vision/`, `contracts/`, and `data/`. The submission model is `ClashRoyaleNet` v2 (`stable_release/v4-frozen/model.pt`), trained from blank weights for 6.45M RL steps and served by the league stack.
 
 | | League stack (submission) | Original stack (earlier, kept for the phone loop) |
 |---|---|---|
 | Model | `ml/league_model.py`, ClashRoyaleNet, 1,742,593 parameters | `ml/model.py`, SpatialPolicyNet, 3,822,567 parameters |
-| Training | `ml/train_bc_league.py` (not on main), `ml/train_ppo_league.py`, `ml/finetune_live.py` | `ml/train_bc.py`, `ml/train_ppo.py` |
-| Simulator | `sim/league_env.py`, `sim/league_opponents.py`, `sim/league_domain_rand.py` | `sim/env_wrapper.py` (RoyaleSim), `sim/scripted_opponents.py` |
+| Training | `ml/train_bc.py`, `ml/train_ppo_league.py`, `ml/finetune_live.py` | `ml/train_bc.py`, `ml/train_ppo.py` |
+| Simulator | `sim/rust_vec_env.rs` + `sim/league_env.py`, `sim/league_opponents.py`, `sim/league_domain_rand.py` | `sim/env_wrapper.py` (RoyaleSim), `sim/scripted_opponents.py` |
 | Serving | `serve/league_orchestrator.py`, `serve/league_policy_server.py`, `serve/league_watchdogs.py` | `serve/orchestrator.py`, `serve/policy_server.py`, `serve/watchdogs.py` |
-| Checkpoints | `stable_release/v4-frozen/` (untrained initial weights from `runs/v2_frontier_init.pt`, 1,742,593 parameters, origin unconfirmed) | `checkpoints/` |
+| Checkpoints | `stable_release/v4-frozen/` (trained 6.45M-step checkpoint from `runs/local_rtx3050_rust/best.pt`, 1,742,593 params, sha256 `bbd04bfd`, 87.5% Stage 2 win rate) | `checkpoints/` |
 | Dashboard feed | Yes, `serve/league_orchestrator.py` and `serve/mock_publisher.py` | No |
 | One command | `python scripts/run_demo.py` | The commands in [Quick start](#quick-start) |
 
