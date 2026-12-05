@@ -1,19 +1,19 @@
-# Local RTX 3050 (6 GB) + Full Standalone Rust Vectorized Simulator (69k+ steps/sec)
-# Tuned for maximum local GPU + Rust throughput (50M steps target).
+# Stage 2 continuation on RTX 3050 (6 GB) + 12-core Rust vectorized simulator
+# Resumes from runs/local_rtx3050_rust/best.pt (75.0% Stage 2 win rate at 6.45M steps).
 
-run_name: "local_rtx3050_rust_50m"
+run_name: "local_rtx3050_rust_stage2_cont"
 variant: "final"
 frame_stack: 4
-seed: 42
+seed: 142
 
 use_rust_vec_env: true
 num_envs: 64
-num_workers: 8
+num_workers: 12
 rollout_steps: 128
-total_steps: 50000000
+total_steps: 5000000
 ppo_epochs: 2
 minibatch_size: 1024
-lr: 0.0003
+lr: 0.00015
 gamma: 0.995
 dual_gamma: true
 gamma_short: 0.95
@@ -24,7 +24,7 @@ clip_eps: 0.2
 clip_eps_high: 0.28
 policy_loss_type: "cispo"
 value_coef: 0.5
-entropy_coef: 0.01
+entropy_coef: 0.008
 max_grad_norm: 0.5
 use_reward_scaling: true
 repo_coef: 0.02
@@ -40,9 +40,9 @@ use_bf16: true
 l2_init_coef: 0.0001
 use_mirror_aug: true
 mirror_coef: 0.1
-kickstart_coef: 0.25
-kickstart_anneal_frac: 0.4
-critic_warmup_updates: 10
+kickstart_coef: 0.0
+kickstart_anneal_frac: 0.0
+critic_warmup_updates: 0
 
 use_legal_masks: true
 use_domain_rand: true
@@ -51,12 +51,12 @@ use_league: false
 aux_win_coef: 0.25
 aux_elixir_coef: 0.05
 
-stage1_steps: 2000000
-stage2_steps: 50000000
-stage1_win_threshold: 0.72
-stage2_win_threshold: 0.62
-eval_every_updates: 40
-eval_episodes: 8
+stage1_steps: 0
+stage2_steps: 5000000
+stage1_win_threshold: 0.0
+stage2_win_threshold: 0.85
+eval_every_updates: 25
+eval_episodes: 16
 
 reward_config:
   princess_damage_weight: 2.0

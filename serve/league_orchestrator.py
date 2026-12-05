@@ -129,7 +129,12 @@ class UsbPhoneStateSource:
 
     name = "usb_phone"
 
-    def __init__(self, serial: str | None = None, capture_timeout_s: float = FRAME_TIMEOUT_S) -> None:
+    def __init__(
+        self,
+        serial: str | None = None,
+        capture_timeout_s: float = FRAME_TIMEOUT_S,
+        record_video: Path | str | None = None,
+    ) -> None:
         from vision.phone_capture import PhoneCapture
         from vision.state_extractor import Extractor, message as encode_vision_message
 
@@ -138,11 +143,29 @@ class UsbPhoneStateSource:
         self._encode = encode_vision_message
         self._capture_timeout_s = float(capture_timeout_s)
         self._last_ts_ms = 0
+        self._record_video_path = Path(record_video) if record_video else None
+        self._video_writer: Any = None
+
+    def _write_video_frame(self, im: Any) -> None:
+        if self._record_video_path is None:
+            return
+        try:
+            import cv2
+
+            h, w = int(im.shape[0]), int(im.shape[1])
+            if self._video_writer is None:
+                self._record_video_path.parent.mkdir(parents=True, exist_ok=True)
+                fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+                self._video_writer = cv2.VideoWriter(str(self._record_video_path), fourcc, 2.0, (w, h))
+            self._video_writer.write(cv2.cvtColor(im, cv2.COLOR_RGB2BGR))
+        except Exception:
+            logger.debug("video frame write failed", exc_info=True)
 
     def _grab_and_extract(self) -> dict[str, Any]:
         im, ts_ms, _stale = self._capture.get(timeout=self._capture_timeout_s)
         if im is None:
             raise TimeoutError("no USB phone frame received")
+        self._write_video_frame(im)
         extracted = self._extractor(im)
         if extracted is None:
             raise ValueError("phone frame is outside an active match")
@@ -157,6 +180,12 @@ class UsbPhoneStateSource:
         return None
 
     def close(self) -> None:
+        if self._video_writer is not None:
+            try:
+                self._video_writer.release()
+            except Exception:
+                logger.debug("video writer release failed", exc_info=True)
+            self._video_writer = None
         self._capture.close()
 
 
@@ -183,11 +212,19 @@ class AdbActionDispatcher:
         if self._screen_dims is not None:
             return self._screen_dims
         if self.live_adb:
-            from vision.adb_executor import screen_size
+            import re
 
-            w, h = screen_size()
-            self._screen_dims = (int(w), int(h))
-            return self._screen_dims
+            adb_cmd = ["adb"] + (["-s", self.serial] if self.serial else []) + ["shell", "wm", "size"]
+            try:
+                r = subprocess.run(adb_cmd, capture_output=True, text=True, timeout=10, check=False)
+                sizes = re.findall(r"(\d+)x(\d+)", r.stdout)
+                if r.returncode == 0 and sizes:
+                    w, h = map(int, sizes[-1])
+                    if w > 0 and h > 0:
+                        self._screen_dims = (w, h)
+                        return self._screen_dims
+            except (subprocess.TimeoutExpired, OSError):
+                logger.warning("adb shell wm size failed; falling back to default screen dims", exc_info=True)
         self._screen_dims = self.DEFAULT_SCREEN_DIMS
         return self._screen_dims
 
@@ -342,6 +379,7 @@ class LiveOrchestrator:
         frame_timeout_s: float = FRAME_TIMEOUT_S,
         live_adb: bool = False,
         adb_serial: str | None = None,
+        record_video: Path | str | None = None,
         seed: int = 0,
         send_timeout_s: float = 0.25,
         source_factories: dict[str, Callable[[], StateSource]] | None = None,
@@ -355,6 +393,7 @@ class LiveOrchestrator:
         self.frame_timeout_s = float(frame_timeout_s)
         self.seed = int(seed)
         self.adb_serial = adb_serial
+        self.record_video = Path(record_video) if record_video else None
         self.dispatcher = AdbActionDispatcher(live_adb=live_adb, serial=adb_serial)
         self.hub = BroadcastHub(send_timeout_s=send_timeout_s)
         self.fallback = FrameFallback(timeout_s=self.frame_timeout_s)
@@ -365,6 +404,7 @@ class LiveOrchestrator:
             "usb_phone": lambda: UsbPhoneStateSource(
                 serial=self.adb_serial,
                 capture_timeout_s=self.frame_timeout_s,
+                record_video=self.record_video,
             ),
         }
         if source_factories:
@@ -586,11 +626,8 @@ def main(argv: list[str] | None = None) -> int:
         default=True,
         help="log ADB tap coordinates without sending real taps (default)",
     )
-    parser.add_argument(
-        "--live-adb",
-        action="store_true",
-        help="enable live ADB taps when source=usb_phone (overrides --dry-run)",
-    )
+    parser.add_argument("--live-adb", action="store_true", help="enable live ADB taps when source=usb_phone (overrides --dry-run)")
+    parser.add_argument("--record-video", type=Path, default=None, help="optional .mp4 path to record live USB phone frames")
     parser.add_argument("--max-ticks", type=int, default=None, help="optional tick limit for smoke runs")
     args = parser.parse_args(argv)
 
@@ -617,6 +654,7 @@ def main(argv: list[str] | None = None) -> int:
         hz=args.hz,
         live_adb=bool(args.live_adb),
         adb_serial=args.serial,
+        record_video=args.record_video,
         seed=args.seed,
     )
     try:

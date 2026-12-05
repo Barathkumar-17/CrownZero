@@ -29,10 +29,30 @@ DEFAULT_CHECKPOINT = REPO_ROOT / "stable_release" / "v4-frozen" / "model.pt"
 DASHBOARD_PORT = 8080
 
 
+def _augment_path_with_adb(env: dict[str, str]) -> dict[str, str]:
+    import shutil
+
+    if shutil.which("adb", path=env.get("PATH")):
+        return env
+    local_app = env.get("LOCALAPPDATA")
+    if local_app:
+        candidates = sorted(Path(local_app).glob("Microsoft/WinGet/Packages/Google.PlatformTools*/platform-tools"))
+        candidates.append(Path(local_app) / "Android" / "Sdk" / "platform-tools")
+        for folder in candidates:
+            if (folder / "adb.exe").is_file():
+                env = {**env, "PATH": f"{folder}{os.pathsep}{env.get('PATH', '')}"}
+                break
+    return env
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT)
     ap.add_argument("--dashboard-port", type=int, default=DASHBOARD_PORT, help="default 8080")
+    ap.add_argument("--source", choices=("local_sim", "usb_phone"), default="local_sim", help="initial state source")
+    ap.add_argument("--live-adb", action="store_true", help="arm live ADB taps whenever Live USB Phone is selected")
+    ap.add_argument("--serial", default=None, help="optional ADB device serial")
+    ap.add_argument("--record-video", type=Path, default=None, help="optional .mp4 path to record live phone frames")
     ap.add_argument("--no-browser", action="store_true", help="do not open the dashboard in a browser")
     ap.add_argument("--check", action="store_true", help="check the files are in place, then exit")
     args = ap.parse_args(argv)
@@ -49,10 +69,22 @@ def main(argv: list[str] | None = None) -> int:
 
     py = sys.executable
     # The orchestrator only accepts browser pages from allowed origins (serve/ws_security.py).
-    env = {**os.environ, "DASHBOARD_ORIGINS": f"http://127.0.0.1:{args.dashboard_port},http://localhost:{args.dashboard_port}"}
+    env = _augment_path_with_adb(
+        {**os.environ, "DASHBOARD_ORIGINS": f"http://127.0.0.1:{args.dashboard_port},http://localhost:{args.dashboard_port}"}
+    )
+    orch_cmd = [
+        py, "-m", "serve.league_orchestrator",
+        "--source", args.source,
+        "--checkpoint", str(args.checkpoint),
+    ]
+    if args.live_adb:
+        orch_cmd.append("--live-adb")
+    if args.serial:
+        orch_cmd.extend(["--serial", args.serial])
+    if args.record_video:
+        orch_cmd.extend(["--record-video", str(args.record_video)])
     procs = [
-        subprocess.Popen([py, "-m", "serve.league_orchestrator", "--source", "local_sim",
-                          "--checkpoint", str(args.checkpoint)], cwd=REPO_ROOT, env=env),
+        subprocess.Popen(orch_cmd, cwd=REPO_ROOT, env=env),
         subprocess.Popen([py, "-m", "ui.dashboard", "--port", str(args.dashboard_port)], cwd=REPO_ROOT),
     ]
     url = f"http://127.0.0.1:{args.dashboard_port}"
